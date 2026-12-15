@@ -1,0 +1,151 @@
+"""Unit tests for LLMProvider, GeminiLLMProvider, and MockLLMProvider (T012, T016)."""
+
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from google.genai import errors as genai_errors
+from pydantic import BaseModel
+
+from app.adapters.exceptions import LLMProviderError
+from app.adapters.llm import (
+    GeminiLLMProvider,
+    LLMMessage,
+    LLMToolCall,
+    LLMToolDefinition,
+    LLMToolResult,
+    MockLLMProvider,
+)
+
+
+class _IntentOut(BaseModel):
+    intent: str
+    confidence: float
+
+
+class _FakeModels:
+    def __init__(self, outcomes: list[Any]) -> None:
+        self._outcomes = list(outcomes)
+        self.call_count = 0
+
+    def generate_content(self, **_kwargs: Any) -> Any:
+        self.call_count += 1
+        item = self._outcomes.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+class _FakeClient:
+    def __init__(self, outcomes: list[Any]) -> None:
+        self.models = _FakeModels(outcomes)
+
+
+def test_mock_llm_provider_deterministic() -> None:
+    """Verify MockLLMProvider returns queued structured and tool responses."""
+    mock = MockLLMProvider(
+        structured_responses=[_IntentOut(intent="analysis", confidence=0.95)],
+        tool_responses=[
+            LLMToolResult(
+                text="",
+                tool_calls=[LLMToolCall(name="sim.pos.summary", arguments={"days": 7})],
+            )
+        ],
+    )
+    res = mock.generate_structured(
+        [LLMMessage(role="user", content="Compare sales")],
+        _IntentOut,
+        system_instruction="sys",
+    )
+    assert isinstance(res.parsed, _IntentOut)
+    assert res.parsed.intent == "analysis"
+
+    tool_res = mock.generate_with_tools(
+        [LLMMessage(role="user", content="Compare sales")],
+        [LLMToolDefinition(name="sim.pos.summary", description="POS", parameters_schema={})],
+        system_instruction="sys",
+    )
+    assert len(tool_res.tool_calls) == 1
+    assert tool_res.tool_calls[0].name == "sim.pos.summary"
+
+
+def test_gemini_missing_api_key_raises_without_leaking_secret() -> None:
+    """Verify GeminiLLMProvider fails safely when API key is missing."""
+    provider = GeminiLLMProvider(api_key=None)
+    with pytest.raises(LLMProviderError) as exc_info:
+        provider.generate_structured(
+            [LLMMessage(role="user", content="Hi")],
+            _IntentOut,
+            system_instruction="sys",
+        )
+    assert exc_info.value.status_code == 502
+    assert "not configured" in exc_info.value.message.lower()
+
+
+def test_gemini_structured_retry_and_malformed_json_handling() -> None:
+    """Verify transient 503 retry succeeds and malformed JSON raises LLMProviderError."""
+    transient_err = genai_errors.APIError(503, {"error": {"message": "unavailable"}})
+    ok_resp = SimpleNamespace(
+        text='{"intent": "information_retrieval", "confidence": 0.9}',
+        usage_metadata=SimpleNamespace(prompt_token_count=12, candidates_token_count=8),
+    )
+    provider = GeminiLLMProvider(
+        api_key="test-key",
+        client=_FakeClient([transient_err, ok_resp]),
+    )
+    res = provider.generate_structured(
+        [LLMMessage(role="user", content="Yesterday sales?")],
+        _IntentOut,
+        system_instruction="sys",
+    )
+    assert isinstance(res.parsed, _IntentOut)
+    assert res.parsed.intent == "information_retrieval"
+    assert res.usage.input_tokens == 12
+
+    bad_provider = GeminiLLMProvider(
+        api_key="test-key",
+        client=_FakeClient([SimpleNamespace(text="not-json")]),
+    )
+    with pytest.raises(LLMProviderError, match="malformed"):
+        bad_provider.generate_structured(
+            [LLMMessage(role="user", content="Hi")],
+            _IntentOut,
+            system_instruction="sys",
+        )
+
+
+def test_gemini_timeout_and_tool_call_extraction() -> None:
+    """Verify timeout maps to 504 LLMProviderError and function_calls are extracted."""
+    timeout_provider = GeminiLLMProvider(
+        api_key="test-key",
+        max_retries=0,
+        client=_FakeClient([TimeoutError("timed out")]),
+    )
+    with pytest.raises(LLMProviderError) as exc_info:
+        timeout_provider.generate_with_tools(
+            [LLMMessage(role="user", content="Check stock")],
+            [],
+            system_instruction="sys",
+        )
+    assert exc_info.value.status_code == 504
+
+    tool_resp = SimpleNamespace(
+        text="",
+        function_calls=[SimpleNamespace(name="sim.wms.list_inventory", args={"sku": "SKU-01"})],
+        usage_metadata=None,
+    )
+    tool_provider = GeminiLLMProvider(api_key="test-key", client=_FakeClient([tool_resp]))
+    result = tool_provider.generate_with_tools(
+        [LLMMessage(role="user", content="Check stock")],
+        [
+            LLMToolDefinition(
+                name="sim.wms.list_inventory",
+                description="List inventory",
+                parameters_schema={"type": "object"},
+            )
+        ],
+        system_instruction="sys",
+    )
+    assert len(result.tool_calls) == 1
+    assert result.tool_calls[0].arguments == {"sku": "SKU-01"}
+

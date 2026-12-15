@@ -1,0 +1,764 @@
+"""CopilotService orchestrating conversation lifecycle, retention, and turns (T021)."""
+
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.adapters.exceptions import (
+    CopilotConflictError,
+    CopilotForbiddenError,
+    CopilotNotFoundError,
+    CopilotValidationError,
+)
+from app.adapters.llm.base import LLMMessage, LLMProvider
+from app.adapters.llm.gemini import GeminiLLMProvider
+from app.core.config import Settings, get_settings
+from app.core.deps import AuthenticatedContext
+from app.models.action_proposal import ActionProposal
+from app.models.conversation import Conversation, ConversationMessage
+from app.models.policy_record import PolicyRecord
+from app.repositories.action_proposal_repository import ActionProposalRepository
+from app.repositories.conversation_repository import ConversationRepository
+from app.schemas.copilot import (
+    ActionProposalOut,
+    ConversationCreate,
+    ConversationDetailOut,
+    ConversationMessageOut,
+    ConversationOut,
+    MessageCreate,
+    MessageTurnOut,
+    ProposalReconcileResponse,
+)
+from app.services import audit_service
+from app.services.copilot_graph import CopilotGraph
+from app.services.copilot_guardrails import validate_and_sanitize_user_input
+from app.services.copilot_tool_executor import CopilotToolExecutor
+from app.services.h_approval_service import HApprovalService
+
+
+class CopilotService:
+    """Service layer for Feature 004 conversations, retention, and guarded turns."""
+
+    def __init__(
+        self,
+        *,
+        conv_repo: ConversationRepository | None = None,
+        proposal_repo: ActionProposalRepository | None = None,
+        llm_provider: LLMProvider | None = None,
+        executor: CopilotToolExecutor | None = None,
+        h_approval_service: HApprovalService | None = None,
+        settings: Settings | None = None,
+    ) -> None:
+        self._conv_repo = conv_repo or ConversationRepository()
+        self._proposal_repo = proposal_repo or ActionProposalRepository()
+        self._settings = settings or get_settings()
+        self._executor = executor or CopilotToolExecutor()
+        self._h_approval_service = h_approval_service or HApprovalService(
+            executor=self._executor, settings=self._settings
+        )
+        self._llm = llm_provider or GeminiLLMProvider(
+            api_key=self._settings.gemini_api_key,
+            model=self._settings.gemini_model,
+            timeout_seconds=self._settings.llm_timeout_seconds,
+        )
+
+    def resolve_proposal_ttl_minutes(
+        self,
+        db: Session,
+        *,
+        organization_id: uuid.UUID,
+        store_id: uuid.UUID | None,
+    ) -> int:
+        """Resolve PolicyRecord-authoritative proposal TTL minutes with Settings fallback."""
+        if store_id is not None:
+            store_pol = db.scalar(
+                select(PolicyRecord).where(
+                    PolicyRecord.organization_id == organization_id,
+                    PolicyRecord.store_id == store_id,
+                    PolicyRecord.policy_key == "copilot.action_proposal_ttl_minutes",
+                )
+            )
+            if store_pol and isinstance(store_pol.policy_value_json.get("minutes"), int):
+                return max(1, int(store_pol.policy_value_json["minutes"]))
+        org_pol = db.scalar(
+            select(PolicyRecord).where(
+                PolicyRecord.organization_id == organization_id,
+                PolicyRecord.store_id.is_(None),
+                PolicyRecord.policy_key == "copilot.action_proposal_ttl_minutes",
+            )
+        )
+        if org_pol and isinstance(org_pol.policy_value_json.get("minutes"), int):
+            return max(1, int(org_pol.policy_value_json["minutes"]))
+        return self._settings.action_proposal_ttl_minutes
+
+    def resolve_retention_days(
+        self,
+        db: Session,
+        *,
+        organization_id: uuid.UUID,
+        store_id: uuid.UUID | None,
+    ) -> int:
+        """Resolve PolicyRecord-authoritative conversation retention days with Settings fallback."""
+        if store_id is not None:
+            store_policy = db.scalar(
+                select(PolicyRecord).where(
+                    PolicyRecord.organization_id == organization_id,
+                    PolicyRecord.store_id == store_id,
+                    PolicyRecord.policy_key == "copilot.conversation_retention_days",
+                )
+            )
+            if store_policy and isinstance(store_policy.policy_value_json.get("days"), int):
+                return max(1, int(store_policy.policy_value_json["days"]))
+
+        org_policy = db.scalar(
+            select(PolicyRecord).where(
+                PolicyRecord.organization_id == organization_id,
+                PolicyRecord.store_id.is_(None),
+                PolicyRecord.policy_key == "copilot.conversation_retention_days",
+            )
+        )
+        if org_policy and isinstance(org_policy.policy_value_json.get("days"), int):
+            return max(1, int(org_policy.policy_value_json["days"]))
+
+        return self._settings.conversation_retention_days
+
+    def create_conversation(
+        self,
+        db: Session,
+        ctx: AuthenticatedContext,
+        payload: ConversationCreate,
+    ) -> Conversation:
+        target_store_id = payload.store_id
+        if ctx.role != "Administrator":
+            if target_store_id is not None and target_store_id != ctx.store_id:
+                self._audit_denied(
+                    db,
+                    ctx,
+                    target_type="conversation",
+                    reason="cross_store_conversation_create",
+                )
+                raise CopilotForbiddenError("Cross-store conversation access is forbidden.")
+            target_store_id = ctx.store_id
+
+        now = datetime.now(UTC)
+        retention_days = self.resolve_retention_days(
+            db, organization_id=ctx.organization_id, store_id=target_store_id
+        )
+        conv = Conversation(
+            organization_id=ctx.organization_id,
+            store_id=target_store_id,
+            user_id=ctx.user_id,
+            title=payload.title,
+            language=payload.language,
+            retention_expires_at=now + timedelta(days=retention_days),
+        )
+        self._conv_repo.create(db, conv)
+        audit_service.record_event(
+            db,
+            event_type="copilot.conversation.created",
+            outcome="success",
+            visibility_scope="store_policy_permitted",
+            organization_id=ctx.organization_id,
+            store_id=target_store_id,
+            actor_user_id=ctx.user_id,
+            actor_role=ctx.role,
+            target_type="conversation",
+            target_id=str(conv.id),
+        )
+        return conv
+
+    def list_conversations(
+        self,
+        db: Session,
+        ctx: AuthenticatedContext,
+        *,
+        filter_store_id: uuid.UUID | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[Conversation]:
+        if ctx.role != "Administrator":
+            if filter_store_id is not None and filter_store_id != ctx.store_id:
+                self._audit_denied(
+                    db, ctx, target_type="conversation", reason="cross_store_conversation_list"
+                )
+                raise CopilotForbiddenError("Cross-store conversation access is forbidden.")
+            return self._conv_repo.list_conversations(
+                db,
+                organization_id=ctx.organization_id,
+                user_id=ctx.user_id,
+                store_id=ctx.store_id,
+                limit=limit,
+                offset=offset,
+            )
+        return self._conv_repo.list_conversations(
+            db,
+            organization_id=ctx.organization_id,
+            store_id=filter_store_id,
+            limit=limit,
+            offset=offset,
+        )
+
+    def _get_scoped_conversation(
+        self,
+        db: Session,
+        ctx: AuthenticatedContext,
+        conversation_id: uuid.UUID,
+        *,
+        require_owner: bool = False,
+    ) -> Conversation:
+        conv = self._conv_repo.get_by_id(
+            db, conversation_id, organization_id=ctx.organization_id
+        )
+        if conv is None:
+            raise CopilotNotFoundError("Conversation not found.")
+        if ctx.role != "Administrator":
+            if conv.store_id != ctx.store_id or conv.user_id != ctx.user_id:
+                self._audit_denied(
+                    db,
+                    ctx,
+                    target_type="conversation",
+                    target_id=str(conversation_id),
+                    reason="cross_scope_or_non_owner_conversation_access",
+                )
+                raise CopilotForbiddenError("Access to this conversation is forbidden.")
+        elif require_owner and conv.user_id != ctx.user_id:
+            self._audit_denied(
+                db,
+                ctx,
+                target_type="conversation",
+                target_id=str(conversation_id),
+                reason="non_owner_conversation_mutation",
+            )
+            raise CopilotForbiddenError("Only the conversation owner may send messages.")
+        return conv
+
+    def get_conversation_detail(
+        self,
+        db: Session,
+        ctx: AuthenticatedContext,
+        conversation_id: uuid.UUID,
+    ) -> ConversationDetailOut:
+        conv = self._get_scoped_conversation(db, ctx, conversation_id)
+        messages = self._conv_repo.list_messages(
+            db, conversation_id=conv.id, organization_id=ctx.organization_id, limit=100
+        )
+        proposals = self._proposal_repo.list_for_conversation(
+            db, conversation_id=conv.id, organization_id=ctx.organization_id
+        )
+        return ConversationDetailOut(
+            conversation=ConversationOut.model_validate(conv),
+            messages=[ConversationMessageOut.model_validate(m) for m in messages],
+            proposals=[ActionProposalOut.model_validate(p) for p in proposals],
+        )
+
+    def delete_conversation(
+        self,
+        db: Session,
+        ctx: AuthenticatedContext,
+        conversation_id: uuid.UUID,
+    ) -> Conversation:
+        conv = self._get_scoped_conversation(db, ctx, conversation_id)
+        self._conv_repo.soft_delete(db, conv)
+        audit_service.record_event(
+            db,
+            event_type="copilot.conversation.deleted",
+            outcome="success",
+            visibility_scope="store_policy_permitted",
+            organization_id=ctx.organization_id,
+            store_id=conv.store_id,
+            actor_user_id=ctx.user_id,
+            actor_role=ctx.role,
+            target_type="conversation",
+            target_id=str(conv.id),
+        )
+        return conv
+
+    def submit_message(
+        self,
+        db: Session,
+        ctx: AuthenticatedContext,
+        conversation_id: uuid.UUID,
+        payload: MessageCreate,
+    ) -> MessageTurnOut:
+        conv = self._get_scoped_conversation(db, ctx, conversation_id, require_owner=True)
+        cleaned_content = validate_and_sanitize_user_input(payload.content)
+
+        # Turn-level idempotency check
+        if payload.idempotency_key is not None:
+            existing_user = self._conv_repo.get_message_by_idempotency_key(
+                db,
+                conversation_id=conv.id,
+                organization_id=ctx.organization_id,
+                idempotency_key=payload.idempotency_key,
+            )
+            if existing_user is not None:
+                return self._build_idempotent_turn_response(db, conv, ctx, existing_user)
+
+        prior_msgs = self._conv_repo.list_messages(
+            db, conversation_id=conv.id, organization_id=ctx.organization_id, limit=20
+        )
+        history = [
+            LLMMessage(
+                role="assistant" if m.role == "assistant" else "user",
+                content=m.content,
+            )
+            for m in prior_msgs
+            if m.role in ("user", "assistant")
+        ]
+
+        graph = CopilotGraph(db=db, llm_provider=self._llm)
+        state = graph.run_turn(
+            user_message=cleaned_content,
+            history=history,
+            organization_id=ctx.organization_id,
+            store_id=conv.store_id,
+            user_id=ctx.user_id,
+            role=ctx.role,
+            language=conv.language,
+        )
+
+        try:
+            user_msg = self._conv_repo.add_message(
+                db,
+                ConversationMessage(
+                    conversation_id=conv.id,
+                    organization_id=ctx.organization_id,
+                    role="user",
+                    content=cleaned_content,
+                    idempotency_key=payload.idempotency_key,
+                ),
+            )
+        except IntegrityError:
+            if payload.idempotency_key is None:
+                raise
+            db.rollback()
+            existing_user = self._conv_repo.get_message_by_idempotency_key(
+                db,
+                conversation_id=conv.id,
+                organization_id=ctx.organization_id,
+                idempotency_key=payload.idempotency_key,
+            )
+            if existing_user is None:
+                raise
+            return self._build_idempotent_turn_response(db, conv, ctx, existing_user)
+
+        if state["injection_signals"]:
+            audit_service.record_event(
+                db,
+                event_type="copilot.injection_suspected",
+                outcome="blocked",
+                visibility_scope="admin_only",
+                organization_id=ctx.organization_id,
+                store_id=conv.store_id,
+                actor_user_id=ctx.user_id,
+                actor_role=ctx.role,
+                target_type="conversation",
+                target_id=str(conv.id),
+                details={"signal_count": len(state["injection_signals"])},
+            )
+
+        if not state["in_domain"] or state["intent"] == "out_of_domain":
+            audit_service.record_event(
+                db,
+                event_type="copilot.guardrail_blocked",
+                outcome="denied",
+                visibility_scope="admin_only",
+                organization_id=ctx.organization_id,
+                store_id=conv.store_id,
+                actor_user_id=ctx.user_id,
+                actor_role=ctx.role,
+                target_type="conversation",
+                target_id=str(conv.id),
+                details={"reason": state["guardrail_reason"]},
+            )
+
+        proposal_obj: ActionProposal | None = None
+        draft = state.get("proposal_draft")
+        if draft is not None:
+            now = datetime.now(UTC)
+            ttl_mins = self.resolve_proposal_ttl_minutes(
+                db, organization_id=ctx.organization_id, store_id=conv.store_id
+            )
+            proposal_obj = self._proposal_repo.create(
+                db,
+                ActionProposal(
+                    conversation_id=conv.id,
+                    message_id=user_msg.id,
+                    organization_id=ctx.organization_id,
+                    store_id=conv.store_id,
+                    proposed_by_user_id=ctx.user_id,
+                    tool_source=str(draft["tool_source"]),
+                    tool_identifier=str(draft["tool_identifier"]),
+                    mcp_tool_id=draft.get("mcp_tool_id"),
+                    validated_arguments_json=dict(draft["validated_arguments_json"]),
+                    impact_summary=str(draft["impact_summary"]),
+                    requires_h_approval=bool(draft["requires_h_approval"]),
+                    idempotency_key=f"prop-{uuid.uuid4().hex}",
+                    status="pending_confirmation",
+                    expires_at=now + timedelta(minutes=ttl_mins),
+                ),
+            )
+            audit_service.record_event(
+                db,
+                event_type="copilot.proposal",
+                outcome="success",
+                visibility_scope="store_policy_permitted",
+                organization_id=ctx.organization_id,
+                store_id=conv.store_id,
+                actor_user_id=ctx.user_id,
+                actor_role=ctx.role,
+                target_type="action_proposal",
+                target_id=str(proposal_obj.id),
+                details={
+                    "tool_identifier": proposal_obj.tool_identifier,
+                    "requires_h_approval": proposal_obj.requires_h_approval,
+                },
+            )
+
+        assistant_msg = self._conv_repo.add_message(
+            db,
+            ConversationMessage(
+                conversation_id=conv.id,
+                organization_id=ctx.organization_id,
+                role="assistant",
+                content=state["assistant_response"],
+                intent=state["intent"],
+                evidence_json=state["evidence"],
+                action_proposal_id=proposal_obj.id if proposal_obj else None,
+            ),
+        )
+        self._conv_repo.touch_updated_at(db, conv.id, organization_id=ctx.organization_id)
+
+        audit_service.record_event(
+            db,
+            event_type="copilot.turn",
+            outcome="success",
+            visibility_scope="store_policy_permitted",
+            organization_id=ctx.organization_id,
+            store_id=conv.store_id,
+            actor_user_id=ctx.user_id,
+            actor_role=ctx.role,
+            target_type="conversation",
+            target_id=str(conv.id),
+            details={"intent": state["intent"], "tools_used": state["tools_used"]},
+        )
+
+        return MessageTurnOut(
+            user_message=ConversationMessageOut.model_validate(user_msg),
+            assistant_message=ConversationMessageOut.model_validate(assistant_msg),
+            action_proposal=ActionProposalOut.model_validate(proposal_obj)
+            if proposal_obj is not None
+            else None,
+        )
+
+    def _build_idempotent_turn_response(
+        self,
+        db: Session,
+        conv: Conversation,
+        ctx: AuthenticatedContext,
+        existing_user: ConversationMessage,
+    ) -> MessageTurnOut:
+        all_msgs = self._conv_repo.list_messages(
+            db, conversation_id=conv.id, organization_id=ctx.organization_id, limit=50
+        )
+        assistant_msg = next(
+            (
+                m
+                for m in all_msgs
+                if m.role == "assistant" and m.created_at >= existing_user.created_at
+            ),
+            existing_user,
+        )
+        proposal_out: ActionProposalOut | None = None
+        if assistant_msg.action_proposal_id is not None:
+            prop = self._proposal_repo.get_by_id(
+                db, assistant_msg.action_proposal_id, organization_id=ctx.organization_id
+            )
+            if prop is not None:
+                proposal_out = ActionProposalOut.model_validate(prop)
+        return MessageTurnOut(
+            user_message=ConversationMessageOut.model_validate(existing_user),
+            assistant_message=ConversationMessageOut.model_validate(assistant_msg),
+            action_proposal=proposal_out,
+        )
+
+    def _get_scoped_proposal(
+        self,
+        db: Session,
+        ctx: AuthenticatedContext,
+        proposal_id: uuid.UUID,
+        *,
+        require_initiator_for_confirm: bool = False,
+    ) -> ActionProposal:
+        proposal = self._proposal_repo.get_by_id(
+            db, proposal_id, organization_id=ctx.organization_id
+        )
+        if proposal is None:
+            raise CopilotNotFoundError("Action proposal not found.")
+        if ctx.role != "Administrator" and proposal.store_id != ctx.store_id:
+            self._audit_denied(
+                db,
+                ctx,
+                target_type="action_proposal",
+                target_id=str(proposal_id),
+                reason="cross_store_proposal_access",
+            )
+            raise CopilotForbiddenError("Cross-store proposal access is forbidden.")
+        if require_initiator_for_confirm:
+            if proposal.proposed_by_user_id != ctx.user_id:
+                self._audit_denied(
+                    db,
+                    ctx,
+                    target_type="action_proposal",
+                    target_id=str(proposal_id),
+                    reason="non_initiator_proposal_confirmation",
+                )
+                raise CopilotForbiddenError("Only the initiating user may confirm this proposal.")
+        elif ctx.role != "Administrator" and proposal.proposed_by_user_id != ctx.user_id:
+            self._audit_denied(
+                db,
+                ctx,
+                target_type="action_proposal",
+                target_id=str(proposal_id),
+                reason="non_owner_proposal_access",
+            )
+            raise CopilotForbiddenError("Access to this proposal is forbidden.")
+        return proposal
+
+    def get_proposal(
+        self, db: Session, ctx: AuthenticatedContext, proposal_id: uuid.UUID
+    ) -> ActionProposal:
+        return self._get_scoped_proposal(db, ctx, proposal_id)
+
+    def confirm_proposal(
+        self, db: Session, ctx: AuthenticatedContext, proposal_id: uuid.UUID
+    ) -> ActionProposal:
+        proposal = self._get_scoped_proposal(
+            db, ctx, proposal_id, require_initiator_for_confirm=True
+        )
+        now = datetime.now(UTC)
+
+        # Idempotent return if already progressed
+        if proposal.status in (
+            "awaiting_h_approval",
+            "executing",
+            "completed",
+            "reconciliation_required",
+        ):
+            return proposal
+
+        if proposal.status != "pending_confirmation":
+            raise CopilotConflictError(
+                f"Cannot confirm proposal in status '{proposal.status}'."
+            )
+
+        if proposal.expires_at <= now:
+            self._proposal_repo.mark_expired_if_past(
+                db, proposal_id=proposal.id, organization_id=ctx.organization_id, now=now
+            )
+            db.commit()
+            raise CopilotConflictError(
+                "Action proposal has expired.", code="COPILOT_PROPOSAL_EXPIRED"
+            )
+
+        if proposal.requires_h_approval:
+            claimed = self._proposal_repo.atomic_claim_for_h_approval(
+                db,
+                proposal_id=proposal.id,
+                organization_id=ctx.organization_id,
+                proposed_by_user_id=ctx.user_id,
+                now=now,
+            )
+            if claimed is None:
+                db.refresh(proposal)
+                return proposal
+            target_type, target_id, activity_code = self._executor.prepare_h_action(
+                db, proposal=claimed, actor_user_id=ctx.user_id, actor_role=ctx.role
+            )
+            assert claimed.store_id is not None
+            approval = self._h_approval_service.create_approval_request(
+                db,
+                organization_id=claimed.organization_id,
+                store_id=claimed.store_id,
+                activity_code=activity_code,
+                source_channel="copilot_chat",
+                target_type=target_type,
+                target_id=target_id,
+                requested_by_user_id=ctx.user_id,
+                payload=claimed.validated_arguments_json,
+                idempotency_key=claimed.idempotency_key,
+            )
+            claimed.h_approval_request_id = approval.id
+            audit_service.record_event(
+                db,
+                event_type="copilot.confirmation",
+                outcome="success",
+                visibility_scope="store_policy_permitted",
+                organization_id=claimed.organization_id,
+                store_id=claimed.store_id,
+                actor_user_id=ctx.user_id,
+                actor_role=ctx.role,
+                target_type="action_proposal",
+                target_id=str(claimed.id),
+                details={"requires_h_approval": True, "h_approval_request_id": str(approval.id)},
+            )
+            db.commit()
+            db.refresh(claimed)
+            return claimed
+
+        # Non-H action: atomic claim -> execute -> verify
+        claimed = self._proposal_repo.atomic_claim_for_execution(
+            db,
+            proposal_id=proposal.id,
+            organization_id=ctx.organization_id,
+            proposed_by_user_id=ctx.user_id,
+            now=now,
+        )
+        if claimed is None:
+            db.refresh(proposal)
+            return proposal
+
+        db.commit()  # Persist 'executing' before execution
+        try:
+            evidence = self._executor.execute_non_h_action(
+                db, proposal=claimed, actor_user_id=ctx.user_id, actor_role=ctx.role
+            )
+            done_at = datetime.now(UTC)
+            claimed.status = "completed"
+            claimed.verification_evidence_json = evidence
+            claimed.completed_at = done_at
+            audit_service.record_event(
+                db,
+                event_type="copilot.confirmation",
+                outcome="success",
+                visibility_scope="store_policy_permitted",
+                organization_id=claimed.organization_id,
+                store_id=claimed.store_id,
+                actor_user_id=ctx.user_id,
+                actor_role=ctx.role,
+                target_type="action_proposal",
+                target_id=str(claimed.id),
+                details={"requires_h_approval": False, "verified": True},
+            )
+            db.commit()
+            db.refresh(claimed)
+            return claimed
+        except (CopilotForbiddenError, CopilotValidationError) as exc:
+            claimed.status = "blocked" if isinstance(exc, CopilotForbiddenError) else "failed"
+            claimed.decision_reason = exc.message
+            db.commit()
+            db.refresh(claimed)
+            return claimed
+        except Exception as exc:
+            db.rollback()
+            refreshed = self._proposal_repo.get_by_id(
+                db, proposal_id, organization_id=ctx.organization_id
+            )
+            if refreshed is not None:
+                refreshed.status = "reconciliation_required"
+                refreshed.decision_reason = f"{type(exc).__name__}: {str(exc)[:200]}"
+                db.commit()
+                db.refresh(refreshed)
+                return refreshed
+            raise
+
+    def reject_proposal(
+        self,
+        db: Session,
+        ctx: AuthenticatedContext,
+        proposal_id: uuid.UUID,
+        *,
+        reason: str | None = None,
+    ) -> ActionProposal:
+        proposal = self._get_scoped_proposal(db, ctx, proposal_id)
+        if proposal.status != "pending_confirmation":
+            raise CopilotConflictError(
+                f"Cannot reject proposal in status '{proposal.status}'."
+            )
+        proposal.status = "rejected"
+        proposal.decided_by_user_id = ctx.user_id
+        proposal.decision_reason = reason
+        audit_service.record_event(
+            db,
+            event_type="copilot.rejection",
+            outcome="success",
+            visibility_scope="store_policy_permitted",
+            organization_id=proposal.organization_id,
+            store_id=proposal.store_id,
+            actor_user_id=ctx.user_id,
+            actor_role=ctx.role,
+            target_type="action_proposal",
+            target_id=str(proposal.id),
+            details={"reason": reason},
+        )
+        db.commit()
+        db.refresh(proposal)
+        return proposal
+
+    def reconcile_proposal(
+        self,
+        db: Session,
+        ctx: AuthenticatedContext,
+        proposal_id: uuid.UUID,
+    ) -> ProposalReconcileResponse:
+        proposal = self._get_scoped_proposal(db, ctx, proposal_id)
+        if proposal.status not in ("executing", "reconciliation_required"):
+            raise CopilotConflictError(
+                f"Proposal in status '{proposal.status}' does not require reconciliation."
+            )
+        exec_status, outcome, evidence, manual = self._executor.reconcile_proposal(
+            db, proposal=proposal
+        )
+        proposal.status = exec_status
+        proposal.verification_evidence_json = evidence
+        if exec_status == "completed":
+            proposal.completed_at = datetime.now(UTC)
+        audit_service.record_event(
+            db,
+            event_type="copilot.reconciliation",
+            outcome="success" if exec_status == "completed" else "indeterminate",
+            visibility_scope="store_policy_permitted",
+            organization_id=proposal.organization_id,
+            store_id=proposal.store_id,
+            actor_user_id=ctx.user_id,
+            actor_role=ctx.role,
+            target_type="action_proposal",
+            target_id=str(proposal.id),
+            details={"execution_status": exec_status, "verification_outcome": outcome},
+        )
+        db.commit()
+        return ProposalReconcileResponse(
+            proposal_id=proposal.id,
+            execution_status=exec_status,
+            target_reference=proposal.idempotency_key,
+            verification_outcome=outcome,
+            evidence=evidence,
+            manual_resolution_required=manual,
+        )
+
+    @staticmethod
+    def _audit_denied(
+        db: Session,
+        ctx: AuthenticatedContext,
+        *,
+        target_type: str,
+        reason: str,
+        target_id: str | None = None,
+    ) -> None:
+        audit_service.record_event(
+            db,
+            event_type="authz.denied",
+            outcome="denied",
+            visibility_scope="admin_only",
+            organization_id=ctx.organization_id,
+            store_id=ctx.store_id,
+            actor_user_id=ctx.user_id,
+            actor_role=ctx.role,
+            target_type=target_type,
+            target_id=target_id,
+            details={"reason": reason},
+        )
+        db.commit()
