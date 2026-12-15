@@ -1,0 +1,254 @@
+"""Domain exception hierarchy for simulated operational systems."""
+
+from typing import Any
+
+
+class SimulatedSystemError(Exception):
+    """Base domain exception mapped to structured JSON error envelopes."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        status_code: int = 400,
+        details: Any = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+        self.details = details
+
+
+class DomainValidationError(SimulatedSystemError):
+    """Raised when domain inputs violate business validation rules."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "DOMAIN_VALIDATION_ERROR",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=422, details=details)
+
+
+class DomainNotFoundError(SimulatedSystemError):
+    """Raised when a referenced store-scoped entity does not exist."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "RESOURCE_NOT_FOUND",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=404, details=details)
+
+
+class DomainInvariantError(SimulatedSystemError):
+    """Raised when an operation would violate a domain invariant (e.g., negative stock)."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "INVARIANT_VIOLATION",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=409, details=details)
+
+
+class InvalidStateTransitionError(SimulatedSystemError):
+    """Raised when a lifecycle state transition is not permitted."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "INVALID_STATE_TRANSITION",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=409, details=details)
+
+
+class MCPRegistryError(SimulatedSystemError):
+    """Base domain exception for Dynamic MCP Tool Registry operations."""
+
+
+class MCPValidationError(MCPRegistryError):
+    """Raised when MCP inputs, URLs, or schemas fail validation."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "MCP_VALIDATION_ERROR",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=422, details=details)
+
+
+class MCPNotFoundError(MCPRegistryError):
+    """Raised when an MCP server or tool is not found or soft-deleted."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "MCP_RESOURCE_NOT_FOUND",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=404, details=details)
+
+
+class MCPConflictError(MCPRegistryError):
+    """Raised on duplicate registration or invalid tool lifecycle state transition."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "MCP_CONFLICT",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=409, details=details)
+
+
+class MCPForbiddenError(MCPRegistryError):
+    """Raised on cross-tenant or unauthorized MCP resource access."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "MCP_FORBIDDEN",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=403, details=details)
+
+
+class MissingSecretError(MCPRegistryError):
+    """Raised when an encrypted credential key or referenced env secret is unavailable."""
+
+    def __init__(
+        self,
+        message: str = "Configured MCP credential secret or encryption key is unavailable.",
+        *,
+        code: str = "MCP_SECRET_UNAVAILABLE",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=422, details=details)
+
+
+class UnsupportedTransportError(MCPRegistryError):
+    """Raised when an unimplemented MCP transport type is requested."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "MCP_UNSUPPORTED_TRANSPORT",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=422, details=details)
+
+
+class MCPConnectionError(MCPRegistryError):
+    """Raised on outbound MCP connection, timeout, or protocol failures."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "MCP_CONNECTION_ERROR",
+        status_code: int = 502,
+        health_status: str = "unreachable",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=status_code, details=details)
+        self.health_status = health_status
+
+
+class CopilotError(SimulatedSystemError):
+    """Base domain exception for Conversational Copilot and H-Approval operations."""
+
+
+class CopilotNotFoundError(CopilotError):
+    """Raised when a conversation, proposal, or approval request is not found in scope."""
+
+    def __init__(
+        self,
+        message: str = "Copilot resource not found.",
+        *,
+        code: str = "COPILOT_NOT_FOUND",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=404, details=details)
+
+
+class CopilotForbiddenError(CopilotError):
+    """Raised on cross-tenant, cross-store, or unauthorized confirmation/approval attempts."""
+
+    def __init__(
+        self,
+        message: str = "Access to this copilot resource is forbidden.",
+        *,
+        code: str = "AUTHZ_FORBIDDEN",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=403, details=details)
+
+
+class CopilotConflictError(CopilotError):
+    """Raised on expired proposals or invalid proposal state transitions."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "COPILOT_PROPOSAL_STATE_CONFLICT",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=409, details=details)
+
+
+class HApprovalConflictError(CopilotError):
+    """Raised on expired or already-decided HApprovalRequest state transitions."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "H_APPROVAL_STATE_CONFLICT",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=409, details=details)
+
+
+class CopilotValidationError(CopilotError):
+    """Raised when copilot inputs, tool arguments, or domain constraints fail validation."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "VALIDATION_ERROR",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=422, details=details)
+
+
+class LLMProviderError(CopilotError):
+    """Raised when the configured LLM provider times out, fails, or returns invalid output."""
+
+    def __init__(
+        self,
+        message: str = "Language model provider is unavailable.",
+        *,
+        code: str = "COPILOT_LLM_UNAVAILABLE",
+        status_code: int = 502,
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=status_code, details=details)
