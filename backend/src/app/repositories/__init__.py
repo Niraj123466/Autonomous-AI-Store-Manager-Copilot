@@ -1,0 +1,2 @@
+"""Scope-enforced database repositories."""
+
