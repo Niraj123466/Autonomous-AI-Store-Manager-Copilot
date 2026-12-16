@@ -16,6 +16,7 @@ from app.adapters.exceptions import (
 from app.core.config import Settings, get_settings
 from app.core.deps import AuthenticatedContext
 from app.models.action_proposal import ActionProposal
+from app.models.autonomous_execution import AutonomousExecutionJob
 from app.models.erp import PurchaseRequisition
 from app.models.h_approval_request import HApprovalRequest
 from app.models.policy_record import PolicyRecord
@@ -193,6 +194,7 @@ class HApprovalService:
                 approval.approval_status = "expired"
                 approval.updated_at = now
                 self._sync_linked_proposal_status(db, approval.id, "expired")
+                self._sync_linked_execution_job_status(db, approval.id, "expired")
                 db.commit()
                 raise HApprovalConflictError("H-approval request has expired.")
 
@@ -235,6 +237,14 @@ class HApprovalService:
             raise HApprovalConflictError(
                 f"Cannot execute request with approval_status '{approval.approval_status}'."
             )
+
+        # Background-originated H-approvals transition linked AutonomousExecutionJob
+        # from awaiting_h_approval -> queued (unleased) for worker claiming.
+        if approval.source_channel == "autonomous_execution":
+            self._sync_linked_execution_job_status(db, approval.id, "queued")
+            db.commit()
+            db.refresh(approval)
+            return approval, approval.execution_status == "completed"
 
         # Phase B: Claim execution (supports recovery from not_started / failed / reconciliation)
         exec_claimed = self._repo.atomic_claim_execution(
@@ -351,6 +361,7 @@ class HApprovalService:
                 tr.status = "rejected"
 
         self._sync_linked_proposal_status(db, approval.id, "rejected", reason=reason)
+        self._sync_linked_execution_job_status(db, approval.id, "rejected", reason=reason)
         audit_service.record_event(
             db,
             event_type="copilot.h_approval.rejected",
@@ -390,6 +401,36 @@ class HApprovalService:
             proposal.decision_reason = reason
         if completed_at is not None:
             proposal.completed_at = completed_at
+
+    @staticmethod
+    def _sync_linked_execution_job_status(
+        db: Session,
+        approval_id: uuid.UUID,
+        new_status: str,
+        *,
+        reason: str | None = None,
+    ) -> None:
+        job = db.scalar(
+            select(AutonomousExecutionJob).where(
+                AutonomousExecutionJob.h_approval_request_id == approval_id
+            )
+        )
+        if job is None:
+            return
+        if new_status == "queued":
+            # Only transition awaiting_h_approval -> queued (idempotent on duplicate callbacks)
+            if job.status == "awaiting_h_approval":
+                job.status = "queued"
+                job.lifecycle_stage = "execution"
+                job.lease_owner = None
+                job.lease_expires_at = None
+                job.updated_at = datetime.now(UTC)
+            return
+        if new_status in {"rejected", "expired"} and job.status == "awaiting_h_approval":
+            job.status = new_status
+            job.error_code = f"H_APPROVAL_{new_status.upper()}"
+            job.error_summary = reason or f"H-approval request {new_status}."
+            job.updated_at = datetime.now(UTC)
 
     @staticmethod
     def _audit_denied(

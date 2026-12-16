@@ -65,6 +65,15 @@ class Settings(BaseSettings):
     monitoring_schedule_allowed_org_ids: str = ""
     monitoring_schedule_allowed_store_ids: str = ""
 
+    # Autonomous Execution (Feature 006) - scheduled-trigger auth & worker defaults
+    execution_schedule_token: str | None = None
+    execution_schedule_previous_token: str | None = None
+    execution_schedule_allowed_org_ids: str = ""
+    execution_schedule_allowed_store_ids: str = ""
+    execution_worker_lease_seconds: int = Field(default=120, ge=10, le=3600)
+    execution_worker_max_retries: int = Field(default=3, ge=0, le=10)
+    execution_worker_backoff_base_seconds: int = Field(default=15, ge=1, le=600)
+
 
 @lru_cache
 def get_settings() -> Settings:

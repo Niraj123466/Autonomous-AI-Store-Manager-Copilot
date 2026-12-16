@@ -36,3 +36,16 @@
   - Wrapped prior `user` history turns in `<untrusted_data source="history_user">` and scanned retrieved tool outputs for injection telemetry (`T032`).
   - Verified with `pytest` (Feature 004 + MCP transport tests and Feature 001–003 clean-DB regression suite), `ruff`, and `mypy --strict`. Note: `GeminiLLMProvider` was verified using mocked `google.genai` clients (`_FakeClient` / `MockLLMProvider`), not live Gemini API calls.
 
+
+---
+
+## Feature 006 — Autonomous Execution (2026-12-17)
+
+- **Spec Kit Workflow Executed**:
+  1. `/speckit-specify` — Authored and refined `specs/006-autonomous-execution/spec.md` covering `AUT-11` [A], `AUT-12` [H], `AUT-13` [H], `AUT-22` [A], and `AUT-30` [A].
+  2. `/speckit-plan` — Authored and refined `plan.md`, `research.md`, `data-model.md`, `contracts/autonomous-execution-api.md`, `quickstart.md`, and confirmed `ADR-031` in `ARCHITECTURE_DECISION_REGISTER.md` (PostgreSQL-backed queue + dedicated Python worker + CronJob scheduled trigger).
+  3. `/speckit-tasks` — Generated 33 dependency-ordered tasks (`T001`–`T033`) with composite tenant FK checks, `reconciliation_required` shortage mutual exclusion, race-safe pause fence, `HApprovalService` queued-handoff lifecycle, and verification safeguards.
+  4. `/speckit-implement` (`T001`–`T033`) — Implemented `0006_autonomous_execution.py`, `AutonomousExecutionState`/`AutonomousExecutionJob`/`SimulatedNotification` models, `AutonomousExecutionRepository`, `AutonomousPolicyService`, `AutonomousRuleEngine`, `AutonomousExecutionService`, `AutonomousWorkerService`, `HApprovalService` job sync, `event_replay_service` `desk.task_completed`/`desk.customer_complaint` hooks, `/api/v1/stores/{store_id}/executions/*` & `/api/v1/executions/scheduled-runs`, and unit/integration tests.
+- **Verification**:
+  - Verified `0006_autonomous_execution` upgrade, downgrade to `0005_proactive_monitoring`, and re-upgrade on disposable PostgreSQL DBs.
+  - Verified `ruff check src tests`, `mypy src`, and full `pytest` regression suite (Features 001–006).

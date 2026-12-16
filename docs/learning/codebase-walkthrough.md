@@ -45,3 +45,20 @@ START
 - `LLMProvider` Protocol (`backend/src/app/adapters/llm/base.py`) decouples orchestration from `GeminiLLMProvider` (`google-genai`, `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-2.5-flash`, `30s` timeout, max 2 transient retries).
 - Offline `pytest` suites use `MockLLMProvider` and mocked `google.genai` clients (`_FakeClient`); **live Gemini API calls have not been verified in CI/offline tests** and require setting `GEMINI_API_KEY` at runtime.
 
+
+---
+
+# Feature 006 — Autonomous Execution Walkthrough
+
+## 1. Architecture & `ADR-031` Worker Design
+
+- **PostgreSQL-Backed Persistent Queue**: `autonomous_execution_jobs` (`0006_autonomous_execution.py`) stores jobs with `(organization_id, store_id, idempotency_key)` uniqueness, composite tenant-aware foreign keys, and `AutonomousWorkerService` (`python -m app.cli run-execution-worker`) claiming eligible `queued` jobs via `SELECT ... FOR UPDATE SKIP LOCKED` fenced by `autonomous_execution_states.status = 'active'`.
+- **Stage-Specific Lease Recovery**: Expired `evaluating` leases requeue with exponential backoff up to `max_retries`; expired `executing` leases transition to `reconciliation_required` (never blindly retried); expired `verifying` leases requeue for idempotent read-back verification.
+- **Pause/Resume (`DASH-02`)**: `AutonomousExecutionState` (`active` | `paused`) is independent of Feature 005's `MonitoringState`. Paused stores return `skipped_paused` on scans without enqueueing jobs and keep existing `queued` / `awaiting_*` jobs intact until resumed.
+
+## 2. Five Selected Activities (`AUT-11`, `AUT-12`, `AUT-13`, `AUT-22`, `AUT-30`)
+
+- **`AUT-11` [A]**: Creates/assigns `OperationalTask` and enters `awaiting_task_completion` with zero inventory mutation; `desk.task_completed` in `event_replay_service` wakes the job to `queued` (`lifecycle_stage='execution'`) for idempotent `SimulatedWMSAdapter.replenish_shelf` and `StockMovement`/`InventoryBalance` verification.
+- **`AUT-13` [H] & `AUT-12` [H]**: `AUT-13`-before-`AUT-12` precedence is enforced in `AutonomousRuleEngine`/`AutonomousExecutionService` and via `uq_auto_exec_jobs_active_shortage_scope` (including `reconciliation_required`). Both reuse Feature 004 `HApprovalService` (`source_channel="autonomous_execution"`, `requested_by_user_id=None`, zero `ActionProposal` fabrication); formal approval transitions the linked job `awaiting_h_approval` → `queued` (unleased) for worker lease claiming and execution.
+- **`AUT-22` [A]**: `desk.customer_complaint` replay and scheduled scans deterministically assign priority/queue/SLA and persist a linked `ServiceTicket` with `complaint_id` verification.
+- **`AUT-30` [A]**: Evaluates overdue `OperationalTask` records against `SimulatedClock`, persists `SimulatedNotification` (`employee` reminders / `manager` escalations) via `TaskServiceDeskAdapter.send_notification`, increments `OperationalTask.escalation_level`/`escalated_at`, and enforces cooldowns and `max_escalation_level`.

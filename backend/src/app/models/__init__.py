@@ -2,6 +2,7 @@
 
 from app.models.action_proposal import ActionProposal
 from app.models.audit_log import AuditLog
+from app.models.autonomous_execution import AutonomousExecutionJob, AutonomousExecutionState
 from app.models.conversation import Conversation, ConversationMessage
 from app.models.employee import Employee
 from app.models.erp import PurchaseOrder, PurchaseRequisition, Supplier
@@ -18,7 +19,12 @@ from app.models.session import RefreshToken, UserSession
 from app.models.simulation import SimulatedClock, SimulatedEvent
 from app.models.sku import SKU
 from app.models.store import Store
-from app.models.task_desk import CustomerComplaint, OperationalTask, ServiceTicket
+from app.models.task_desk import (
+    CustomerComplaint,
+    OperationalTask,
+    ServiceTicket,
+    SimulatedNotification,
+)
 from app.models.user import User
 from app.models.warehouse import Warehouse
 from app.models.wms import InventoryBalance, StockMovement, TransferRequest
@@ -26,6 +32,8 @@ from app.models.wms import InventoryBalance, StockMovement, TransferRequest
 __all__ = [
     "ActionProposal",
     "AuditLog",
+    "AutonomousExecutionJob",
+    "AutonomousExecutionState",
     "Conversation",
     "ConversationMessage",
     "CustomerComplaint",
@@ -54,6 +62,7 @@ __all__ = [
     "ShiftCoverageRequirement",
     "SimulatedClock",
     "SimulatedEvent",
+    "SimulatedNotification",
     "StockMovement",
     "Store",
     "Supplier",

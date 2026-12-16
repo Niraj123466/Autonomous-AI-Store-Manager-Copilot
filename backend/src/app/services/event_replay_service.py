@@ -296,7 +296,7 @@ def _dispatch_event(
             actor_role=actor_role,
         )
     elif etype == "desk.customer_complaint":
-        SimulatedTaskServiceDeskAdapter(db).record_complaint(
+        cmp_dict = SimulatedTaskServiceDeskAdapter(db).record_complaint(
             store_id=store_id,
             complaint_ref=str(p.get("complaint_ref", event.event_key)),
             category=str(p["category"]),
@@ -307,6 +307,29 @@ def _dispatch_event(
             actor_user_id=actor_user_id,
             actor_role=actor_role,
         )
+        from app.models.autonomous_execution import AutonomousExecutionJob
+        from app.repositories.autonomous_execution_repository import AutonomousExecutionRepository
+
+        store_obj = db.scalar(select(Store).where(Store.id == store_id))
+        if store_obj is not None:
+            cmp_id = uuid.UUID(str(cmp_dict["id"]))
+            AutonomousExecutionRepository().enqueue_job_idempotent(
+                db,
+                AutonomousExecutionJob(
+                    organization_id=store_obj.organization_id,
+                    store_id=store_id,
+                    activity_code="AUT-22",
+                    classification="A",
+                    trigger_type="event_replay",
+                    source_ref_type="customer_complaint",
+                    source_ref_id=str(cmp_id),
+                    idempotency_key=f"aut22:complaint:{cmp_id}",
+                    status="queued",
+                    lifecycle_stage="detection",
+                    payload_json={"complaint_id": str(cmp_id)},
+                    triggered_at_sim_time=event.scheduled_at,
+                ),
+            )
     elif etype == "desk.task_created":
         due_at = datetime.fromisoformat(str(p["due_at"]))
         SimulatedTaskServiceDeskAdapter(db).create_task(
@@ -324,6 +347,48 @@ def _dispatch_event(
             actor_user_id=actor_user_id,
             actor_role=actor_role,
         )
+    elif etype == "desk.task_completed":
+        from app.models.task_desk import OperationalTask
+        from app.repositories.autonomous_execution_repository import AutonomousExecutionRepository
+
+        task_id_raw = p.get("task_id")
+        task_ref_raw = p.get("task_ref")
+        task_obj: OperationalTask | None = None
+        if task_id_raw is not None:
+            task_obj = db.scalar(
+                select(OperationalTask).where(
+                    OperationalTask.store_id == store_id,
+                    OperationalTask.id == uuid.UUID(str(task_id_raw)),
+                )
+            )
+        elif task_ref_raw is not None:
+            task_obj = db.scalar(
+                select(OperationalTask).where(
+                    OperationalTask.store_id == store_id,
+                    OperationalTask.task_ref == str(task_ref_raw),
+                )
+            )
+        if task_obj is None:
+            raise DomainValidationError("Referenced OperationalTask not found for completion.")
+
+        if task_obj.status in {"open", "in_progress"}:
+            SimulatedTaskServiceDeskAdapter(db).update_task(
+                store_id=store_id,
+                task_id=task_obj.id,
+                status="completed",
+                actor_user_id=actor_user_id,
+                actor_role=actor_role,
+            )
+        awaiting_job = AutonomousExecutionRepository().get_awaiting_job_by_task_id(
+            db, store_id=store_id, linked_task_id=task_obj.id
+        )
+        if awaiting_job is not None:
+            awaiting_job.status = "queued"
+            awaiting_job.lifecycle_stage = "execution"
+            awaiting_job.lease_owner = None
+            awaiting_job.lease_expires_at = None
+            awaiting_job.updated_at = datetime.now(UTC)
+            db.flush()
     else:
         raise DomainValidationError(f"Unsupported simulated event_type: {etype!r}")
 

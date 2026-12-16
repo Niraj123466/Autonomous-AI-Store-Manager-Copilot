@@ -37,6 +37,22 @@ def main(argv: list[str] | None = None) -> int:
         "purge-expired-conversations",
         help="Purge expired conversations with no active proposals (audit logs untouched).",
     )
+    worker_parser = subparsers.add_parser(
+        "run-execution-worker",
+        help="Run the PostgreSQL-backed Autonomous Execution worker loop (ADR-031).",
+    )
+    worker_parser.add_argument(
+        "--max-iterations",
+        type=int,
+        default=None,
+        help="Optional iteration cap (useful for smoke runs).",
+    )
+    worker_parser.add_argument(
+        "--poll-interval",
+        type=float,
+        default=2.0,
+        help="Seconds to sleep when no queued jobs are available.",
+    )
     args = parser.parse_args(argv)
 
     db = SessionLocal()
@@ -92,6 +108,16 @@ def main(argv: list[str] | None = None) -> int:
             purged = ConversationRepository().purge_expired(db)
             db.commit()
             print(f"Conversation retention purge complete: purged={purged}.")
+            return 0
+
+        if args.command == "run-execution-worker":
+            from app.services.autonomous_worker_service import AutonomousWorkerService
+
+            db.close()
+            AutonomousWorkerService().run_loop(
+                poll_interval_seconds=args.poll_interval,
+                max_iterations=args.max_iterations,
+            )
             return 0
     except (BootstrapConfigError, SeedEnvironmentError) as exc:
         print(f"Command failed: {exc}", file=sys.stderr)

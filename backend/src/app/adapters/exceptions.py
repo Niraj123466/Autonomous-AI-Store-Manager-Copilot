@@ -321,3 +321,72 @@ class InvalidMonitoringPolicyError(MonitoringError):
         details: Any = None,
     ) -> None:
         super().__init__(code=code, message=message, status_code=422, details=details)
+
+
+class AutonomousExecutionError(SimulatedSystemError):
+    """Base domain exception for Autonomous Execution operations."""
+
+
+class AutonomousExecutionNotFoundError(AutonomousExecutionError):
+    """Raised when an execution job, state, or store is not found in scope."""
+
+    def __init__(
+        self,
+        message: str = "Autonomous execution resource not found.",
+        *,
+        code: str = "EXECUTION_NOT_FOUND",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=404, details=details)
+
+
+class AutonomousExecutionForbiddenError(AutonomousExecutionError):
+    """Raised on cross-tenant, cross-store, or unauthorized execution/schedule access."""
+
+    def __init__(
+        self,
+        message: str = "Access to this autonomous execution resource is forbidden.",
+        *,
+        code: str = "AUTHZ_FORBIDDEN",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=403, details=details)
+
+
+class AutonomousExecutionValidationError(AutonomousExecutionError):
+    """Raised when execution inputs, activity IDs, or reconciliation payloads fail validation."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "EXECUTION_VALIDATION_ERROR",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=422, details=details)
+
+
+class AutonomousExecutionConflictError(AutonomousExecutionError):
+    """Raised on invalid job lifecycle transitions, pause conflicts, or reconciliation failures."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "EXECUTION_STATE_CONFLICT",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=409, details=details)
+
+
+class InvalidAutonomousPolicyError(AutonomousExecutionError):
+    """Raised when a persisted autonomous PolicyRecord fails schema/bounds validation."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "INVALID_AUTONOMOUS_POLICY",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=422, details=details)

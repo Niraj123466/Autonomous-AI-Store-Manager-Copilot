@@ -363,3 +363,29 @@ class TaskServiceDeskAdapter(Protocol):
         actor_role: str | None = None,
     ) -> dict[str, Any]: ...
 
+    def send_notification(
+        self,
+        *,
+        store_id: uuid.UUID,
+        task_id: uuid.UUID,
+        recipient_type: str,
+        recipient_employee_id: uuid.UUID | None = None,
+        recipient_user_id: uuid.UUID | None = None,
+        notification_type: str,
+        escalation_level: int,
+        idempotency_key: str,
+        message: str,
+        sent_at_sim_time: datetime | None = None,
+        actor_user_id: uuid.UUID | None = None,
+        actor_role: str | None = None,
+    ) -> dict[str, Any]: ...
+
+    def list_notifications(
+        self,
+        *,
+        store_id: uuid.UUID,
+        task_id: uuid.UUID | None = None,
+        notification_type: str | None = None,
+        recipient_type: str | None = None,
+    ) -> list[dict[str, Any]]: ...
+

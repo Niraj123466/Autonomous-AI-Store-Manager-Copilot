@@ -10,11 +10,18 @@ from sqlalchemy.orm import Session
 from app.adapters.exceptions import (
     DomainInvariantError,
     DomainNotFoundError,
+    DomainValidationError,
     InvalidStateTransitionError,
 )
 from app.models.employee import Employee
 from app.models.store import Store
-from app.models.task_desk import CustomerComplaint, OperationalTask, ServiceTicket
+from app.models.task_desk import (
+    CustomerComplaint,
+    OperationalTask,
+    ServiceTicket,
+    SimulatedNotification,
+)
+from app.models.user import User
 from app.services import audit_service, simulated_clock_service
 
 _TASK_TRANSITIONS: dict[str, set[str]] = {
@@ -351,6 +358,145 @@ class SimulatedTaskServiceDeskAdapter:
         )
         return self._serialize_ticket(ticket)
 
+    def send_notification(
+        self,
+        *,
+        store_id: uuid.UUID,
+        task_id: uuid.UUID,
+        recipient_type: str,
+        recipient_employee_id: uuid.UUID | None = None,
+        recipient_user_id: uuid.UUID | None = None,
+        notification_type: str,
+        escalation_level: int,
+        idempotency_key: str,
+        message: str,
+        sent_at_sim_time: datetime | None = None,
+        actor_user_id: uuid.UUID | None = None,
+        actor_role: str | None = None,
+    ) -> dict[str, Any]:
+        if recipient_type not in {"employee", "manager"}:
+            raise DomainValidationError(
+                f"Invalid recipient_type {recipient_type!r}; expected 'employee' or 'manager'."
+            )
+        if notification_type not in {"reminder", "escalation"}:
+            raise DomainValidationError(
+                f"Invalid notification_type {notification_type!r}; "
+                "expected 'reminder' or 'escalation'."
+            )
+        if escalation_level < 0:
+            raise DomainValidationError("escalation_level must be >= 0.")
+
+        store = self._db.scalar(select(Store).where(Store.id == store_id))
+        if store is None:
+            raise DomainNotFoundError(f"Store {store_id} not found.")
+
+        task = self._db.scalar(
+            select(OperationalTask).where(
+                OperationalTask.store_id == store_id, OperationalTask.id == task_id
+            )
+        )
+        if task is None:
+            raise DomainNotFoundError(f"Operational task {task_id} not found in store.")
+
+        if recipient_type == "employee":
+            if recipient_employee_id is None or recipient_user_id is not None:
+                raise DomainValidationError(
+                    "Employee notifications require recipient_employee_id and no recipient_user_id."
+                )
+            self._require_active_employee(store_id, recipient_employee_id)
+        else:
+            if recipient_user_id is None or recipient_employee_id is not None:
+                raise DomainValidationError(
+                    "Manager notifications require recipient_user_id and no recipient_employee_id."
+                )
+            user = self._db.scalar(
+                select(User).where(
+                    User.id == recipient_user_id,
+                    User.organization_id == store.organization_id,
+                    User.is_active.is_(True),
+                )
+            )
+            if user is None:
+                raise DomainNotFoundError(
+                    f"Active user {recipient_user_id} not found in organization."
+                )
+            if user.role == "Manager" and user.store_id != store_id:
+                raise DomainInvariantError(
+                    "Manager recipient is not assigned to this store.",
+                    code="CROSS_STORE_RECIPIENT",
+                )
+
+        existing = self._db.scalar(
+            select(SimulatedNotification).where(
+                SimulatedNotification.organization_id == store.organization_id,
+                SimulatedNotification.store_id == store_id,
+                SimulatedNotification.idempotency_key == idempotency_key,
+            )
+        )
+        if existing is not None:
+            out = self._serialize_notification(existing)
+            out["deduplicated"] = True
+            return out
+
+        sim_ts = sent_at_sim_time or simulated_clock_service.get_current_time(self._db, store_id)
+        if sim_ts.tzinfo is None:
+            sim_ts = sim_ts.replace(tzinfo=UTC)
+
+        notif = SimulatedNotification(
+            organization_id=store.organization_id,
+            store_id=store_id,
+            task_id=task_id,
+            recipient_type=recipient_type,
+            recipient_employee_id=recipient_employee_id,
+            recipient_user_id=recipient_user_id,
+            notification_type=notification_type,
+            escalation_level=escalation_level,
+            idempotency_key=idempotency_key,
+            message=message,
+            sent_at_sim_time=sim_ts,
+        )
+        self._db.add(notif)
+        self._db.flush()
+        self._audit(
+            store_id=store_id,
+            event_type="desk.notification_sent",
+            target_type="simulated_notification",
+            target_id=str(notif.id),
+            actor_user_id=actor_user_id,
+            actor_role=actor_role,
+            details={
+                "task_id": str(task_id),
+                "notification_type": notification_type,
+                "recipient_type": recipient_type,
+                "escalation_level": escalation_level,
+            },
+        )
+        out = self._serialize_notification(notif)
+        out["deduplicated"] = False
+        return out
+
+    def list_notifications(
+        self,
+        *,
+        store_id: uuid.UUID,
+        task_id: uuid.UUID | None = None,
+        notification_type: str | None = None,
+        recipient_type: str | None = None,
+    ) -> list[dict[str, Any]]:
+        stmt = (
+            select(SimulatedNotification)
+            .where(SimulatedNotification.store_id == store_id)
+            .order_by(SimulatedNotification.sent_at_sim_time.desc())
+        )
+        if task_id is not None:
+            stmt = stmt.where(SimulatedNotification.task_id == task_id)
+        if notification_type is not None:
+            stmt = stmt.where(SimulatedNotification.notification_type == notification_type)
+        if recipient_type is not None:
+            stmt = stmt.where(SimulatedNotification.recipient_type == recipient_type)
+        rows = list(self._db.scalars(stmt).all())
+        return [self._serialize_notification(n) for n in rows]
+
     def _require_active_employee(self, store_id: uuid.UUID, employee_id: uuid.UUID) -> None:
         emp = self._db.scalar(
             select(Employee).where(Employee.store_id == store_id, Employee.id == employee_id)
@@ -434,5 +580,23 @@ class SimulatedTaskServiceDeskAdapter:
             "sla_due_at": t.sla_due_at,
             "created_at": t.created_at,
             "updated_at": t.updated_at,
+        }
+
+    @staticmethod
+    def _serialize_notification(n: SimulatedNotification) -> dict[str, Any]:
+        return {
+            "id": n.id,
+            "organization_id": n.organization_id,
+            "store_id": n.store_id,
+            "task_id": n.task_id,
+            "recipient_type": n.recipient_type,
+            "recipient_employee_id": n.recipient_employee_id,
+            "recipient_user_id": n.recipient_user_id,
+            "notification_type": n.notification_type,
+            "escalation_level": n.escalation_level,
+            "idempotency_key": n.idempotency_key,
+            "message": n.message,
+            "sent_at_sim_time": n.sent_at_sim_time,
+            "created_at": n.created_at,
         }
 
