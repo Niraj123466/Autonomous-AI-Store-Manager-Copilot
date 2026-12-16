@@ -3,7 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import Select, delete, exists, select, update
+from sqlalchemy import Select, case, delete, exists, select, update
 from sqlalchemy.orm import Session
 
 from app.models.action_proposal import ActionProposal
@@ -115,13 +115,22 @@ class ConversationRepository:
         organization_id: uuid.UUID,
         limit: int = 50,
     ) -> list[ConversationMessage]:
+        role_desc_order = case(
+            (ConversationMessage.role == "assistant", 0),
+            (ConversationMessage.role == "system", 1),
+            else_=2,
+        )
         stmt = (
             select(ConversationMessage)
             .where(
                 ConversationMessage.conversation_id == conversation_id,
                 ConversationMessage.organization_id == organization_id,
             )
-            .order_by(ConversationMessage.created_at.desc())
+            .order_by(
+                ConversationMessage.created_at.desc(),
+                role_desc_order.asc(),
+                ConversationMessage.id.desc(),
+            )
             .limit(limit)
         )
         rows = list(db.scalars(stmt).all())

@@ -415,3 +415,183 @@ def test_expiry_rejection_crash_reconciliation_and_h_recovery(db_session: Sessio
         )
         assert rec_h.json()["approval"]["execution_status"] == "completed"
         assert db_session.scalar(select(func.count()).select_from(AuditLog)) >= 1
+
+
+def test_bug001_date_evidence_json_serializable_on_hr_coverage(db_session: Session) -> None:
+    """BUG-001: date/datetime values in tool evidence serialize cleanly to JSONB."""
+    from app.adapters.llm import LLMToolCall, LLMToolResult
+
+    store = db_session.scalars(select(Store)).first()
+    assert store is not None
+    _, mgr_token = _create_user_and_token(
+        db_session, organization_id=store.organization_id, store_id=store.id, role="Manager"
+    )
+    llm = MockLLMProvider(
+        structured_responses=[IntentClassification(intent="analysis", in_domain=True)],
+        tool_responses=[
+            LLMToolResult(
+                text="",
+                tool_calls=[
+                    LLMToolCall(
+                        name="sim.hr.get_coverage_report",
+                        arguments={"shift_date": "2026-12-16"},
+                    )
+                ],
+            ),
+            LLMToolResult(text="Shift coverage checked cleanly."),
+        ],
+    )
+    app = create_app()
+    app.dependency_overrides[get_db] = lambda: db_session
+    app.dependency_overrides[get_copilot_service] = lambda: CopilotService(llm_provider=llm)
+
+    with TestClient(app) as client:
+        h_mgr = {"Authorization": f"Bearer {mgr_token}"}
+        conv_id = client.post(
+            "/api/v1/copilot/conversations", json={"title": "BUG-001 Coverage"}, headers=h_mgr
+        ).json()["id"]
+        res = client.post(
+            f"/api/v1/copilot/conversations/{conv_id}/messages",
+            json={"content": "Show me today's shift coverage."},
+            headers=h_mgr,
+        )
+        assert res.status_code == 200
+        assert res.json()["assistant_message"]["content"] == "Shift coverage checked cleanly."
+
+
+def test_bug006_aut12_resolves_sku_and_supplier_codes_and_blocks_invalid(
+    db_session: Session,
+) -> None:
+    """BUG-006: AUT-12 resolves sku_code/supplier_code and asks clarification on invalid codes."""
+    store = db_session.scalars(select(Store)).first()
+    assert store is not None
+    sku = db_session.scalars(select(SKU).where(SKU.store_id == store.id)).first()
+    sup = db_session.scalars(select(Supplier).where(Supplier.store_id == store.id)).first()
+    assert sku is not None and sup is not None
+    _, mgr_token = _create_user_and_token(
+        db_session, organization_id=store.organization_id, store_id=store.id, role="Manager"
+    )
+    llm = MockLLMProvider(
+        structured_responses=[
+            IntentClassification(intent="action", in_domain=True),
+            ActionProposalDraft(
+                tool_name="sim.aut_12.create_requisition",
+                arguments={
+                    "sku_code": "UNKNOWN-SKU-999",
+                    "supplier_code": sup.supplier_code,
+                    "quantity": 10,
+                },
+                impact_summary="Invalid SKU test",
+            ),
+            IntentClassification(intent="action", in_domain=True),
+            ActionProposalDraft(
+                tool_name="sim.aut_12.create_requisition",
+                arguments={
+                    "sku_code": sku.sku_code,
+                    "supplier_code": sup.supplier_code,
+                    "quantity": 25,
+                    "reason": "Low stock",
+                },
+                impact_summary="Requisition 25 units",
+            ),
+        ]
+    )
+    app = create_app()
+    app.dependency_overrides[get_db] = lambda: db_session
+    app.dependency_overrides[get_copilot_service] = lambda: CopilotService(llm_provider=llm)
+    app.dependency_overrides[get_h_approval_service] = lambda: HApprovalService()
+
+    with TestClient(app) as client:
+        h_mgr = {"Authorization": f"Bearer {mgr_token}"}
+        conv_id = client.post(
+            "/api/v1/copilot/conversations", json={"title": "BUG-006 Requisition"}, headers=h_mgr
+        ).json()["id"]
+
+        # 1. Unknown SKU code -> clarification, no unconfirmable ActionProposal
+        bad = client.post(
+            f"/api/v1/copilot/conversations/{conv_id}/messages",
+            json={"content": "Order 10 of UNKNOWN-SKU-999"},
+            headers=h_mgr,
+        )
+        assert bad.status_code == 200
+        assert bad.json()["action_proposal"] is None
+        assert "UNKNOWN-SKU-999" in bad.json()["assistant_message"]["content"]
+
+        # 2. Valid sku_code & supplier_code -> resolves to UUIDs and confirms cleanly
+        ok = client.post(
+            f"/api/v1/copilot/conversations/{conv_id}/messages",
+            json={
+                "content": f"Create requisition for 25 of {sku.sku_code} from {sup.supplier_code}"
+            },
+            headers=h_mgr,
+        )
+        assert ok.status_code == 200
+        prop = ok.json()["action_proposal"]
+        assert prop is not None
+        assert prop["validated_arguments_json"]["sku_id"] == str(sku.id)
+        assert prop["validated_arguments_json"]["supplier_id"] == str(sup.id)
+        assert prop["validated_arguments_json"]["requested_quantity"] == 25
+
+        conf = client.post(f"/api/v1/copilot/proposals/{prop['id']}/confirm", headers=h_mgr)
+        assert conf.status_code == 200
+        assert conf.json()["status"] == "awaiting_h_approval"
+        assert conf.json()["h_approval_request_id"] is not None
+
+
+def test_bug003_aut22_create_ticket_normalizes_summary_and_reconciles(
+    db_session: Session,
+) -> None:
+    """BUG-003: AUT-22 normalizes summary/title, persists ServiceTicket, and reconciles cleanly."""
+    from app.models.task_desk import ServiceTicket
+
+    store = db_session.scalars(select(Store)).first()
+    assert store is not None
+    _, mgr_token = _create_user_and_token(
+        db_session, organization_id=store.organization_id, store_id=store.id, role="Manager"
+    )
+    llm = MockLLMProvider(
+        structured_responses=[
+            IntentClassification(intent="action", in_domain=True),
+            ActionProposalDraft(
+                tool_name="sim.aut_22.create_ticket",
+                arguments={"summary": "Expired milk in Dairy", "priority": "HIGH"},
+                impact_summary="Create customer service ticket",
+            ),
+        ]
+    )
+    app = create_app()
+    app.dependency_overrides[get_db] = lambda: db_session
+    app.dependency_overrides[get_copilot_service] = lambda: CopilotService(llm_provider=llm)
+
+    with TestClient(app) as client:
+        h_mgr = {"Authorization": f"Bearer {mgr_token}"}
+        conv_id = client.post(
+            "/api/v1/copilot/conversations", json={"title": "BUG-003 Ticket"}, headers=h_mgr
+        ).json()["id"]
+        msg = client.post(
+            f"/api/v1/copilot/conversations/{conv_id}/messages",
+            json={"content": "Create a high-priority ticket for expired milk in Dairy."},
+            headers=h_mgr,
+        )
+        assert msg.status_code == 200
+        prop = msg.json()["action_proposal"]
+        assert prop is not None
+        assert prop["validated_arguments_json"]["title"] == "Expired milk in Dairy"
+        assert prop["validated_arguments_json"]["priority"] == "high"
+
+        conf = client.post(f"/api/v1/copilot/proposals/{prop['id']}/confirm", headers=h_mgr)
+        assert conf.status_code == 200
+        assert conf.json()["status"] == "completed"
+        ticket_id = conf.json()["verification_evidence_json"]["ticket_id"]
+        assert db_session.get(ServiceTicket, uuid.UUID(ticket_id)) is not None
+
+        # Verify reconcile_non_h_action also supports sim.aut_22.create_ticket
+        from app.services.copilot_tool_executor import CopilotToolExecutor
+
+        prop_obj = db_session.get(ActionProposal, uuid.UUID(prop["id"]))
+        assert prop_obj is not None
+        status_out, outcome, _ev, _manual = CopilotToolExecutor().reconcile_proposal(
+            db_session, proposal=prop_obj
+        )
+        assert status_out == "completed"
+        assert outcome == "verified_committed"

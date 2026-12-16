@@ -4,7 +4,6 @@ import {
   Bot,
   CheckSquare,
   ClipboardList,
-  FileText,
   LayoutDashboard,
   ScrollText,
   Server,
@@ -20,7 +19,6 @@ const NAV_ITEMS = [
   { to: "/tasks", label: "Tasks & Execution", icon: ClipboardList, adminOnly: false },
   { to: "/monitoring", label: "Monitoring", icon: Activity, adminOnly: false },
   { to: "/audit-logs", label: "Audit Logs", icon: ScrollText, adminOnly: false },
-  { to: "/documents", label: "Documents", icon: FileText, adminOnly: false },
   { to: "/mcp", label: "MCP Governance", icon: Server, adminOnly: true },
   { to: "/users", label: "User Management", icon: Users, adminOnly: true },
 ];

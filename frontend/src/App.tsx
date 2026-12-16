@@ -7,7 +7,6 @@ import { StoreProvider } from "./context/StoreContext";
 import { ApprovalsPage } from "./pages/ApprovalsPage";
 import { AuditLogsPage } from "./pages/AuditLogsPage";
 import { CopilotPage } from "./pages/CopilotPage";
-import { DocumentsPage } from "./pages/DocumentsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { McpGovernancePage } from "./pages/McpGovernancePage";
 import { MonitoringPage } from "./pages/MonitoringPage";
@@ -93,14 +92,6 @@ export function AppRoutes() {
         element={
           <ProtectedRoute>
             <AuditLogsPage />
-          </ProtectedRoute>
-        }
-      />
-      <Route
-        path="/documents"
-        element={
-          <ProtectedRoute>
-            <DocumentsPage />
           </ProtectedRoute>
         }
       />

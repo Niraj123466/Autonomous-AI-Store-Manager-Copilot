@@ -97,7 +97,14 @@ export function AuditLogsPage() {
             <tbody className="divide-y divide-slate-200">
               {items.map((log) => (
                 <tr key={log.id} className="hover:bg-slate-50">
-                  <td className="px-4 py-3 text-xs text-slate-500">{log.created_at}</td>
+                  <td className="px-4 py-3 text-xs text-slate-500">
+                    {(() => {
+                      const raw = log.occurred_at ?? log.created_at ?? "";
+                      if (!raw) return "—";
+                      const parsed = new Date(raw);
+                      return Number.isNaN(parsed.getTime()) ? raw : parsed.toLocaleString();
+                    })()}
+                  </td>
                   <td className="px-4 py-3 font-medium text-slate-900">{log.event_type}</td>
                   <td className="px-4 py-3">
                     <StatusBadge label={log.outcome} />

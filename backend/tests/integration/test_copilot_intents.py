@@ -484,3 +484,57 @@ def test_multi_turn_clarification_to_grounded_planning_and_missing_data(
     assert db_session.scalar(select(func.count()).select_from(PurchaseRequisition)) == req_before
     assert db_session.scalar(select(func.count()).select_from(TransferRequest)) == tr_before
     assert db_session.scalar(select(func.count()).select_from(OperationalTask)) == tasks_before
+
+
+def test_conversation_messages_ordered_user_before_assistant_on_equal_timestamp(
+    db_session: Session,
+) -> None:
+    """BUG-002: list_messages returns user before assistant even when created_at is identical."""
+    from app.models.conversation import Conversation, ConversationMessage
+    from app.repositories.conversation_repository import ConversationRepository
+
+    store = db_session.scalars(select(Store)).first()
+    assert store is not None
+    user, _ = _create_user_and_token(
+        db_session, organization_id=store.organization_id, store_id=store.id
+    )
+    same_ts = datetime(2026, 12, 18, 10, 0, 0, tzinfo=UTC)
+    conv = Conversation(
+        organization_id=store.organization_id,
+        store_id=store.id,
+        user_id=user.id,
+        title="Ordering Check",
+        retention_expires_at=same_ts + timedelta(days=30),
+    )
+    db_session.add(conv)
+    db_session.flush()
+    # Deliberately insert assistant first with higher UUID / same timestamp to test tie-breaking
+    db_session.add(
+        ConversationMessage(
+            id=uuid.UUID("ffffffff-ffff-4fff-8fff-ffffffffffff"),
+            conversation_id=conv.id,
+            organization_id=store.organization_id,
+            role="assistant",
+            content="Reply 1",
+            created_at=same_ts,
+        )
+    )
+    db_session.add(
+        ConversationMessage(
+            id=uuid.UUID("00000000-0000-4000-8000-000000000001"),
+            conversation_id=conv.id,
+            organization_id=store.organization_id,
+            role="user",
+            content="Query 1",
+            created_at=same_ts,
+        )
+    )
+    db_session.flush()
+
+    msgs = ConversationRepository().list_messages(
+        db_session, conversation_id=conv.id, organization_id=store.organization_id
+    )
+    assert [(m.role, m.content) for m in msgs] == [
+        ("user", "Query 1"),
+        ("assistant", "Reply 1"),
+    ]

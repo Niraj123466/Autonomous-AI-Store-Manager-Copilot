@@ -62,7 +62,7 @@ describe("Audit Logs, MCP Governance & User Management", () => {
               target_type: null,
               target_id: null,
               details: null,
-              created_at: "2026-12-17T12:00:00Z",
+              occurred_at: "2026-12-17T12:00:00Z",
             },
           ],
         });
@@ -72,5 +72,11 @@ describe("Audit Logs, MCP Governance & User Management", () => {
 
     renderApp(["/audit-logs"], MANAGER_USER);
     expect(await screen.findByText("auth.login_success")).toBeInTheDocument();
+    // BUG-007: occurred_at renders formatted timestamp rather than blank cell
+    const row = screen.getByText("auth.login_success").closest("tr");
+    expect(row).not.toBeNull();
+    const firstCellText = row?.querySelector("td")?.textContent?.trim() ?? "";
+    expect(firstCellText).not.toBe("");
+    expect(firstCellText).not.toBe("—");
   });
 });

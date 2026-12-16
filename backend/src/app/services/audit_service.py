@@ -98,8 +98,14 @@ def list_events(
     elif filter_store_id is not None:
         stmt = stmt.where(AuditLog.store_id == filter_store_id)
 
-    if event_type is not None:
-        stmt = stmt.where(AuditLog.event_type == event_type)
+    if event_type is not None and event_type.strip():
+        escaped = (
+            event_type.strip()
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        stmt = stmt.where(AuditLog.event_type.ilike(f"%{escaped}%", escape="\\"))
 
     stmt = stmt.limit(limit).offset(offset)
     return list(db.scalars(stmt).all())

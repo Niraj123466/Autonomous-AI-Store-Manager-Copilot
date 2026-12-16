@@ -123,3 +123,18 @@ def test_audit_log_role_visibility_and_cross_store_denial(
         == 403
     )
 
+    # BUG-008: partial & case-insensitive event_type filtering works alongside exact match
+    partial_prefix = client.get(
+        "/api/v1/audit-logs?event_type=admin.",
+        headers={"Authorization": f"Bearer {admin_tok}"},
+    ).json()["items"]
+    assert any(item["event_type"] == "admin.user_created" for item in partial_prefix)
+    assert all("admin." in item["event_type"].lower() for item in partial_prefix)
+    assert "occurred_at" in partial_prefix[0]
+
+    partial_case = client.get(
+        "/api/v1/audit-logs?event_type=USER_CREATED",
+        headers={"Authorization": f"Bearer {mgr_tok}"},
+    ).json()["items"]
+    assert any(item["event_type"] == "admin.user_created" for item in partial_case)
+

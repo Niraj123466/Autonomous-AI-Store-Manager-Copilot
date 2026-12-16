@@ -585,35 +585,98 @@ class CopilotToolCatalog:
             GovernedToolEntry(
                 name="sim.aut_11.replenish_shelf",
                 description="Assign backroom-to-shelf replenishment (AUT-11 [A]).",
-                parameters_schema={"type": "object"},
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "warehouse_id": {"type": "string", "description": "Warehouse UUID"},
+                        "warehouse_code": {
+                            "type": "string",
+                            "description": "Warehouse code (e.g. WH-001)",
+                        },
+                        "sku_id": {"type": "string", "description": "SKU UUID"},
+                        "sku_code": {"type": "string", "description": "SKU code (e.g. SKU-001)"},
+                        "quantity": {"type": "integer", "minimum": 1},
+                        "reason": {"type": "string"},
+                    },
+                },
                 classification="write",
                 source="simulated_adapter",
             ),
             GovernedToolEntry(
                 name="sim.aut_12.create_requisition",
                 description="Prepare purchase requisition (AUT-12 [H]).",
-                parameters_schema={"type": "object"},
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "sku_id": {"type": "string", "description": "SKU UUID"},
+                        "sku_code": {"type": "string", "description": "SKU code (e.g. SKU-001)"},
+                        "supplier_id": {"type": "string", "description": "Supplier UUID"},
+                        "supplier_code": {
+                            "type": "string",
+                            "description": "Supplier code (e.g. SUP-001)",
+                        },
+                        "requested_quantity": {"type": "integer", "minimum": 1},
+                        "reason": {"type": "string"},
+                    },
+                },
                 classification="write",
                 source="simulated_adapter",
             ),
             GovernedToolEntry(
                 name="sim.aut_13.create_transfer_request",
                 description="Prepare inter-warehouse transfer request (AUT-13 [H]).",
-                parameters_schema={"type": "object"},
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "from_warehouse_id": {"type": "string", "description": "Source WH UUID"},
+                        "from_warehouse_code": {
+                            "type": "string",
+                            "description": "Source warehouse code (e.g. WH-002)",
+                        },
+                        "to_warehouse_id": {"type": "string", "description": "Dest WH UUID"},
+                        "to_warehouse_code": {
+                            "type": "string",
+                            "description": "Destination warehouse code (e.g. WH-001)",
+                        },
+                        "sku_id": {"type": "string", "description": "SKU UUID"},
+                        "sku_code": {"type": "string", "description": "SKU code (e.g. SKU-001)"},
+                        "requested_quantity": {"type": "integer", "minimum": 1},
+                        "reason": {"type": "string"},
+                    },
+                },
                 classification="write",
                 source="simulated_adapter",
             ),
             GovernedToolEntry(
                 name="sim.aut_22.create_ticket",
                 description="Create customer complaint service ticket (AUT-22 [A]).",
-                parameters_schema={"type": "object"},
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string", "description": "Concise ticket title"},
+                        "priority": {
+                            "type": "string",
+                            "description": "low, medium, high, or critical",
+                        },
+                        "assigned_queue": {
+                            "type": "string",
+                            "description": "Queue name (default: customer_service)",
+                        },
+                        "sla_hours": {"type": "integer", "minimum": 1},
+                    },
+                },
                 classification="write",
                 source="simulated_adapter",
             ),
             GovernedToolEntry(
                 name="sim.aut_30.escalate_task",
                 description="Remind owner / escalate overdue task (AUT-30 [A]).",
-                parameters_schema={"type": "object"},
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "task_id": {"type": "string", "description": "OperationalTask UUID"},
+                    },
+                },
                 classification="write",
                 source="simulated_adapter",
             ),

@@ -25,11 +25,12 @@ from app.adapters.simulated.task_desk_adapter import SimulatedTaskServiceDeskAda
 from app.adapters.simulated.wms_adapter import SimulatedWMSAdapter
 from app.core.config import Settings, get_settings
 from app.models.action_proposal import ActionProposal
-from app.models.erp import PurchaseOrder, PurchaseRequisition
+from app.models.erp import PurchaseOrder, PurchaseRequisition, Supplier
 from app.models.mcp_server import MCPServer
 from app.models.mcp_tool import MCPTool
 from app.models.sku import SKU
 from app.models.task_desk import OperationalTask, ServiceTicket
+from app.models.warehouse import Warehouse
 from app.models.wms import StockMovement, TransferRequest
 from app.services import audit_service, simulated_clock_service
 from app.services.copilot_guardrails import wrap_untrusted_data
@@ -133,13 +134,19 @@ class CopilotToolExecutor:
 
         try:
             if proposal.tool_identifier == "sim.aut_11.replenish_shelf":
+                norm = self.validate_and_normalize_proposal_args(
+                    db,
+                    store_id=store_id,
+                    tool_identifier=proposal.tool_identifier,
+                    arguments=args,
+                )
                 wms = SimulatedWMSAdapter(db)
                 wms.replenish_shelf(
                     store_id=store_id,
-                    warehouse_id=uuid.UUID(str(args["warehouse_id"])),
-                    sku_id=uuid.UUID(str(args["sku_id"])),
-                    quantity=int(args["quantity"]),
-                    reason=str(args.get("reason", proposal.impact_summary)),
+                    warehouse_id=uuid.UUID(str(norm["warehouse_id"])),
+                    sku_id=uuid.UUID(str(norm["sku_id"])),
+                    quantity=int(norm["quantity"]),
+                    reason=str(norm.get("reason") or proposal.impact_summary),
                     reference_id=idem,
                     actor_user_id=actor_user_id,
                     actor_role=actor_role,
@@ -155,15 +162,21 @@ class CopilotToolExecutor:
                 return {"verified": True, "movement_id": str(movement.id), "reference_id": idem}
 
             if proposal.tool_identifier == "sim.aut_22.create_ticket":
+                norm = self.validate_and_normalize_proposal_args(
+                    db,
+                    store_id=store_id,
+                    tool_identifier=proposal.tool_identifier,
+                    arguments=args,
+                )
                 desk = SimulatedTaskServiceDeskAdapter(db)
                 now = simulated_clock_service.get_current_time(db, store_id)
                 desk.create_ticket(
                     store_id=store_id,
                     ticket_ref=idem,
-                    title=str(args["title"]),
-                    priority=str(args.get("priority", "high")),
-                    assigned_queue=str(args.get("assigned_queue", "customer_service")),
-                    sla_due_at=now + timedelta(hours=int(args.get("sla_hours", 24))),
+                    title=str(norm["title"]),
+                    priority=str(norm["priority"]),
+                    assigned_queue=str(norm["assigned_queue"]),
+                    sla_due_at=now + timedelta(hours=int(norm["sla_hours"])),
                     actor_user_id=actor_user_id,
                     actor_role=actor_role,
                 )
@@ -239,29 +252,41 @@ class CopilotToolExecutor:
 
         try:
             if proposal.tool_identifier == "sim.aut_12.create_requisition":
+                norm = self.validate_and_normalize_proposal_args(
+                    db,
+                    store_id=store_id,
+                    tool_identifier=proposal.tool_identifier,
+                    arguments=args,
+                )
                 erp = SimulatedERPAdapter(db)
                 req = erp.create_requisition(
                     store_id=store_id,
                     requisition_ref=idem,
-                    sku_id=uuid.UUID(str(args["sku_id"])),
-                    supplier_id=uuid.UUID(str(args["supplier_id"])),
-                    requested_quantity=int(args["requested_quantity"]),
-                    reason=str(args.get("reason", proposal.impact_summary)),
+                    sku_id=uuid.UUID(str(norm["sku_id"])),
+                    supplier_id=uuid.UUID(str(norm["supplier_id"])),
+                    requested_quantity=int(norm["requested_quantity"]),
+                    reason=str(norm.get("reason") or proposal.impact_summary),
                     actor_user_id=actor_user_id,
                     actor_role=actor_role,
                 )
                 return "purchase_requisition", uuid.UUID(str(req["id"])), "AUT-12"
 
             if proposal.tool_identifier == "sim.aut_13.create_transfer_request":
+                norm = self.validate_and_normalize_proposal_args(
+                    db,
+                    store_id=store_id,
+                    tool_identifier=proposal.tool_identifier,
+                    arguments=args,
+                )
                 wms = SimulatedWMSAdapter(db)
                 tr = wms.create_transfer_request(
                     store_id=store_id,
                     transfer_ref=idem,
-                    from_warehouse_id=uuid.UUID(str(args["from_warehouse_id"])),
-                    to_warehouse_id=uuid.UUID(str(args["to_warehouse_id"])),
-                    sku_id=uuid.UUID(str(args["sku_id"])),
-                    requested_quantity=int(args["requested_quantity"]),
-                    reason=str(args.get("reason", proposal.impact_summary)),
+                    from_warehouse_id=uuid.UUID(str(norm["from_warehouse_id"])),
+                    to_warehouse_id=uuid.UUID(str(norm["to_warehouse_id"])),
+                    sku_id=uuid.UUID(str(norm["sku_id"])),
+                    requested_quantity=int(norm["requested_quantity"]),
+                    reason=str(norm.get("reason") or proposal.impact_summary),
                     requested_by_user_id=actor_user_id,
                     actor_role=actor_role,
                 )
@@ -522,12 +547,246 @@ class CopilotToolExecutor:
                 False,
             )
 
+        if proposal.tool_identifier == "sim.aut_22.create_ticket":
+            ticket = db.scalar(
+                select(ServiceTicket).where(
+                    ServiceTicket.store_id == store_id,
+                    ServiceTicket.ticket_ref == idem,
+                )
+            )
+            if ticket is not None:
+                return (
+                    "completed",
+                    "verified_committed",
+                    {"source_record_id": str(ticket.id), "checked_at": now},
+                    False,
+                )
+            return (
+                "failed",
+                "verified_not_committed",
+                {"checked_at": now, "reason": "service_ticket_not_found"},
+                False,
+            )
+
         return (
             "reconciliation_required",
             "indeterminate",
             {"checked_at": now, "reason": "unreconcilable_tool"},
             True,
         )
+
+    def validate_and_normalize_proposal_args(
+        self,
+        db: Session,
+        *,
+        store_id: uuid.UUID | None,
+        tool_identifier: str,
+        arguments: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Validate and resolve human-readable codes into store-scoped UUIDs for write tools."""
+        args = dict(arguments)
+        if not tool_identifier.startswith("sim."):
+            return args
+        if store_id is None:
+            raise CopilotValidationError("A store_id is required to execute store actions.")
+
+        if tool_identifier == "sim.aut_12.create_requisition":
+            sku_id = self._resolve_sku_id(db, store_id, args)
+            supplier_id = self._resolve_supplier_id(db, store_id, args)
+            qty = self._parse_positive_int(
+                args, "requested_quantity", "quantity", field_name="requested_quantity"
+            )
+            return {
+                **args,
+                "sku_id": str(sku_id),
+                "supplier_id": str(supplier_id),
+                "requested_quantity": qty,
+            }
+
+        if tool_identifier == "sim.aut_13.create_transfer_request":
+            sku_id = self._resolve_sku_id(db, store_id, args)
+            from_wh = self._resolve_warehouse_id(
+                db, store_id, args, "from_warehouse_id", "from_warehouse_code", "from_warehouse"
+            )
+            to_wh = self._resolve_warehouse_id(
+                db, store_id, args, "to_warehouse_id", "to_warehouse_code", "to_warehouse"
+            )
+            qty = self._parse_positive_int(
+                args, "requested_quantity", "quantity", field_name="requested_quantity"
+            )
+            return {
+                **args,
+                "sku_id": str(sku_id),
+                "from_warehouse_id": str(from_wh),
+                "to_warehouse_id": str(to_wh),
+                "requested_quantity": qty,
+            }
+
+        if tool_identifier == "sim.aut_11.replenish_shelf":
+            sku_id = self._resolve_sku_id(db, store_id, args)
+            wh_id = self._resolve_warehouse_id(
+                db, store_id, args, "warehouse_id", "warehouse_code", "warehouse"
+            )
+            qty = self._parse_positive_int(
+                args, "quantity", "requested_quantity", field_name="quantity"
+            )
+            return {
+                **args,
+                "sku_id": str(sku_id),
+                "warehouse_id": str(wh_id),
+                "quantity": qty,
+            }
+
+        if tool_identifier == "sim.aut_22.create_ticket":
+            raw_title = (
+                args.get("title")
+                or args.get("summary")
+                or args.get("subject")
+                or args.get("description")
+                or ""
+            )
+            title = str(raw_title).strip()[:255]
+            if not title:
+                raise CopilotValidationError(
+                    "Ticket 'title' is required for sim.aut_22.create_ticket."
+                )
+            priority = str(args.get("priority") or "high").strip().lower()
+            if priority not in ("low", "medium", "high", "critical"):
+                raise CopilotValidationError(
+                    f"Invalid ticket priority {priority!r}; "
+                    "expected low, medium, high, or critical."
+                )
+            assigned_queue = str(args.get("assigned_queue") or "customer_service").strip()[:64]
+            if not assigned_queue:
+                assigned_queue = "customer_service"
+            raw_sla = args.get("sla_hours", 24)
+            try:
+                sla_hours = int(raw_sla)
+            except (TypeError, ValueError) as exc:
+                raise CopilotValidationError("Ticket 'sla_hours' must be an integer.") from exc
+            if sla_hours < 1:
+                raise CopilotValidationError("Ticket 'sla_hours' must be at least 1.")
+            return {
+                **args,
+                "title": title,
+                "priority": priority,
+                "assigned_queue": assigned_queue,
+                "sla_hours": sla_hours,
+            }
+
+        return args
+
+    @staticmethod
+    def _parse_positive_int(args: dict[str, Any], *keys: str, field_name: str) -> int:
+        raw: Any = None
+        for k in keys:
+            if args.get(k) is not None:
+                raw = args[k]
+                break
+        if raw is None:
+            raise CopilotValidationError(f"Missing required integer field '{field_name}'.")
+        try:
+            val = int(raw)
+        except (TypeError, ValueError) as exc:
+            raise CopilotValidationError(f"Field '{field_name}' must be an integer.") from exc
+        if val <= 0:
+            raise CopilotValidationError(f"Field '{field_name}' must be greater than zero.")
+        return val
+
+    @staticmethod
+    def _resolve_sku_id(db: Session, store_id: uuid.UUID, args: dict[str, Any]) -> uuid.UUID:
+        raw_id = args.get("sku_id")
+        if raw_id is not None and str(raw_id).strip():
+            try:
+                uid = uuid.UUID(str(raw_id).strip())
+            except ValueError:
+                uid = None
+            if uid is not None:
+                sku = db.scalar(select(SKU).where(SKU.store_id == store_id, SKU.id == uid))
+                if sku is None:
+                    raise CopilotValidationError(f"SKU '{uid}' not found in store.")
+                return sku.id
+            # Fall through: treat non-UUID sku_id as sku_code
+            code = str(raw_id).strip()
+        else:
+            code = str(args.get("sku_code") or args.get("sku") or "").strip()
+
+        if not code:
+            raise CopilotValidationError("Missing required 'sku_id' or 'sku_code'.")
+        sku = db.scalar(select(SKU).where(SKU.store_id == store_id, SKU.sku_code == code))
+        if sku is None:
+            raise CopilotValidationError(f"SKU code '{code}' not found in store.")
+        return sku.id
+
+    @staticmethod
+    def _resolve_supplier_id(db: Session, store_id: uuid.UUID, args: dict[str, Any]) -> uuid.UUID:
+        raw_id = args.get("supplier_id")
+        if raw_id is not None and str(raw_id).strip():
+            try:
+                uid = uuid.UUID(str(raw_id).strip())
+            except ValueError:
+                uid = None
+            if uid is not None:
+                sup = db.scalar(
+                    select(Supplier).where(Supplier.store_id == store_id, Supplier.id == uid)
+                )
+                if sup is None:
+                    raise CopilotValidationError(f"Supplier '{uid}' not found in store.")
+                return sup.id
+            code = str(raw_id).strip()
+        else:
+            code = str(args.get("supplier_code") or args.get("supplier") or "").strip()
+
+        if not code:
+            default_sup = db.scalar(
+                select(Supplier)
+                .where(Supplier.store_id == store_id, Supplier.is_active.is_(True))
+                .order_by(Supplier.supplier_code.asc())
+            )
+            if default_sup is None:
+                raise CopilotValidationError("Missing required 'supplier_id' or 'supplier_code'.")
+            return default_sup.id
+        sup = db.scalar(
+            select(Supplier).where(Supplier.store_id == store_id, Supplier.supplier_code == code)
+        )
+        if sup is None:
+            raise CopilotValidationError(f"Supplier code '{code}' not found in store.")
+        return sup.id
+
+    @staticmethod
+    def _resolve_warehouse_id(
+        db: Session,
+        store_id: uuid.UUID,
+        args: dict[str, Any],
+        id_key: str,
+        code_key: str,
+        alt_key: str,
+    ) -> uuid.UUID:
+        raw_id = args.get(id_key)
+        if raw_id is not None and str(raw_id).strip():
+            try:
+                uid = uuid.UUID(str(raw_id).strip())
+            except ValueError:
+                uid = None
+            if uid is not None:
+                wh = db.scalar(
+                    select(Warehouse).where(Warehouse.store_id == store_id, Warehouse.id == uid)
+                )
+                if wh is None:
+                    raise CopilotValidationError(f"Warehouse '{uid}' not found in store.")
+                return wh.id
+            code = str(raw_id).strip()
+        else:
+            code = str(args.get(code_key) or args.get(alt_key) or "").strip()
+
+        if not code:
+            raise CopilotValidationError(f"Missing required '{id_key}' or '{code_key}'.")
+        wh = db.scalar(
+            select(Warehouse).where(Warehouse.store_id == store_id, Warehouse.code == code)
+        )
+        if wh is None:
+            raise CopilotValidationError(f"Warehouse code '{code}' not found in store.")
+        return wh.id
 
     def _execute_mcp_write_tool(
         self,

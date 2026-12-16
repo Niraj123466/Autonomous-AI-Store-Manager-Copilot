@@ -1,7 +1,9 @@
 """CopilotService orchestrating conversation lifecycle, retention, and turns (T021)."""
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -37,6 +39,22 @@ from app.services.copilot_graph import CopilotGraph
 from app.services.copilot_guardrails import validate_and_sanitize_user_input
 from app.services.copilot_tool_executor import CopilotToolExecutor
 from app.services.h_approval_service import HApprovalService
+from app.services.memory_service import MemoryService
+
+
+def _normalize_json_value(value: Any) -> Any:
+    """Recursively normalize date/datetime/Decimal/UUID values for JSONB persistence."""
+    if isinstance(value, datetime | date):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(k): _normalize_json_value(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_normalize_json_value(v) for v in value]
+    return value
 
 
 class CopilotService:
@@ -50,6 +68,7 @@ class CopilotService:
         llm_provider: LLMProvider | None = None,
         executor: CopilotToolExecutor | None = None,
         h_approval_service: HApprovalService | None = None,
+        memory_service: MemoryService | None = None,
         settings: Settings | None = None,
     ) -> None:
         self._conv_repo = conv_repo or ConversationRepository()
@@ -59,6 +78,7 @@ class CopilotService:
         self._h_approval_service = h_approval_service or HApprovalService(
             executor=self._executor, settings=self._settings
         )
+        self._memory_service = memory_service or MemoryService()
         self._llm = llm_provider or GeminiLLMProvider(
             api_key=self._settings.gemini_api_key,
             model=self._settings.gemini_model,
@@ -309,6 +329,12 @@ class CopilotService:
             if m.role in ("user", "assistant")
         ]
 
+        memory_context = self._memory_service.retrieve_copilot_memory_context(
+            db,
+            ctx=ctx,
+            store_id=conv.store_id,
+            query_text=cleaned_content,
+        )
         graph = CopilotGraph(db=db, llm_provider=self._llm)
         state = graph.run_turn(
             user_message=cleaned_content,
@@ -318,6 +344,7 @@ class CopilotService:
             user_id=ctx.user_id,
             role=ctx.role,
             language=conv.language,
+            memory_context=memory_context,
         )
 
         try:
@@ -378,6 +405,26 @@ class CopilotService:
         proposal_obj: ActionProposal | None = None
         draft = state.get("proposal_draft")
         if draft is not None:
+            try:
+                normalized_args = self._executor.validate_and_normalize_proposal_args(
+                    db,
+                    store_id=conv.store_id,
+                    tool_identifier=str(draft["tool_identifier"]),
+                    arguments=dict(draft["validated_arguments_json"]),
+                )
+            except CopilotValidationError as exc:
+                state["assistant_response"] = (
+                    f"I need a bit more detail before I can prepare that action: {exc.message}"
+                )
+                state["evidence"] = {
+                    **dict(state.get("evidence") or {}),
+                    "clarification_requested": True,
+                    "validation_error": exc.message,
+                    "executed": False,
+                }
+                draft = None
+
+        if draft is not None:
             now = datetime.now(UTC)
             ttl_mins = self.resolve_proposal_ttl_minutes(
                 db, organization_id=ctx.organization_id, store_id=conv.store_id
@@ -393,7 +440,7 @@ class CopilotService:
                     tool_source=str(draft["tool_source"]),
                     tool_identifier=str(draft["tool_identifier"]),
                     mcp_tool_id=draft.get("mcp_tool_id"),
-                    validated_arguments_json=dict(draft["validated_arguments_json"]),
+                    validated_arguments_json=_normalize_json_value(normalized_args),
                     impact_summary=str(draft["impact_summary"]),
                     requires_h_approval=bool(draft["requires_h_approval"]),
                     idempotency_key=f"prop-{uuid.uuid4().hex}",
@@ -426,7 +473,7 @@ class CopilotService:
                 role="assistant",
                 content=state["assistant_response"],
                 intent=state["intent"],
-                evidence_json=state["evidence"],
+                evidence_json=_normalize_json_value(state["evidence"]),
                 action_proposal_id=proposal_obj.id if proposal_obj else None,
             ),
         )
@@ -575,9 +622,16 @@ class CopilotService:
             if claimed is None:
                 db.refresh(proposal)
                 return proposal
-            target_type, target_id, activity_code = self._executor.prepare_h_action(
-                db, proposal=claimed, actor_user_id=ctx.user_id, actor_role=ctx.role
-            )
+            try:
+                target_type, target_id, activity_code = self._executor.prepare_h_action(
+                    db, proposal=claimed, actor_user_id=ctx.user_id, actor_role=ctx.role
+                )
+            except (CopilotForbiddenError, CopilotValidationError) as exc:
+                claimed.status = "blocked" if isinstance(exc, CopilotForbiddenError) else "failed"
+                claimed.decision_reason = exc.message
+                db.commit()
+                db.refresh(claimed)
+                return claimed
             assert claimed.store_id is not None
             approval = self._h_approval_service.create_approval_request(
                 db,
@@ -628,7 +682,7 @@ class CopilotService:
             )
             done_at = datetime.now(UTC)
             claimed.status = "completed"
-            claimed.verification_evidence_json = evidence
+            claimed.verification_evidence_json = _normalize_json_value(evidence)
             claimed.completed_at = done_at
             audit_service.record_event(
                 db,
