@@ -252,3 +252,72 @@ class LLMProviderError(CopilotError):
         details: Any = None,
     ) -> None:
         super().__init__(code=code, message=message, status_code=status_code, details=details)
+
+
+class MonitoringError(SimulatedSystemError):
+    """Base domain exception for Proactive Monitoring operations."""
+
+
+class MonitoringNotFoundError(MonitoringError):
+    """Raised when a monitoring finding, run, or store is not found."""
+
+    def __init__(
+        self,
+        message: str = "Monitoring resource not found.",
+        *,
+        code: str = "MONITORING_NOT_FOUND",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=404, details=details)
+
+
+class MonitoringForbiddenError(MonitoringError):
+    """Raised on cross-tenant, cross-store, or unauthorized monitoring/schedule access."""
+
+    def __init__(
+        self,
+        message: str = "Access to this monitoring resource is forbidden.",
+        *,
+        code: str = "AUTHZ_FORBIDDEN",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=403, details=details)
+
+
+class MonitoringValidationError(MonitoringError):
+    """Raised when monitoring inputs, activity IDs, or policy payloads fail validation."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "MONITORING_VALIDATION_ERROR",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=422, details=details)
+
+
+class MonitoringConflictError(MonitoringError):
+    """Raised on invalid finding lifecycle transitions or state conflicts."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "MONITORING_STATE_CONFLICT",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=409, details=details)
+
+
+class InvalidMonitoringPolicyError(MonitoringError):
+    """Raised when a persisted monitoring PolicyRecord fails schema/bounds validation."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "INVALID_MONITORING_POLICY",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=422, details=details)

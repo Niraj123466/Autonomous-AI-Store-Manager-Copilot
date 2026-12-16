@@ -7,6 +7,7 @@ from datetime import date, timedelta
 from typing import Any
 
 import jsonschema
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.adapters.exceptions import (
@@ -324,6 +325,109 @@ class CopilotToolCatalog:
             rows = SimulatedTaskServiceDeskAdapter(db).list_tickets(store_id=store_id)
             return {"rows": rows}
 
+        if tool_name == "monitoring_list_findings":
+            from app.models.store import Store
+            from app.services.monitoring_service import MonitoringService
+
+            store = db.scalar(select(Store).where(Store.id == store_id))
+            if store is None:
+                return {"findings": []}
+            findings = MonitoringService().list_findings(
+                db,
+                store=store,
+                status=arguments.get("status"),
+                activity_id=arguments.get("activity_id"),
+                severity=arguments.get("severity"),
+                limit=int(arguments.get("limit", 25)),
+            )
+            return {
+                "findings": [
+                    {
+                        "id": str(f.id),
+                        "activity_id": f.activity_id,
+                        "severity": f.severity,
+                        "status": f.status,
+                        "title": wrap_untrusted_data(f.title, source="monitoring_finding"),
+                        "business_impact": wrap_untrusted_data(
+                            f.business_impact, source="monitoring_finding"
+                        ),
+                        "evidence": wrap_untrusted_data(
+                            json.dumps(f.evidence_json, default=str),
+                            source="monitoring_finding",
+                        ),
+                        "recommended_actions": f.recommended_actions_json,
+                        "first_detected_at": f.first_detected_at.isoformat(),
+                        "last_observed_at": f.last_observed_at.isoformat(),
+                    }
+                    for f in findings
+                ]
+            }
+
+        if tool_name == "monitoring_get_prioritized_issues":
+            from app.models.store import Store
+            from app.services.monitoring_service import MonitoringService
+
+            store = db.scalar(select(Store).where(Store.id == store_id))
+            if store is None:
+                return {"items": []}
+            ranked = MonitoringService().get_prioritized_issues(
+                db,
+                store=store,
+                limit=int(arguments.get("limit", 20)),
+            )
+            return {
+                "store_id": str(ranked.store_id),
+                "evaluated_at_sim_time": ranked.evaluated_at_sim_time.isoformat(),
+                "total_items": ranked.total_items,
+                "items": [
+                    {
+                        "rank": item.rank,
+                        "source_type": item.source_type,
+                        "source_id": item.source_id,
+                        "activity_id": item.activity_id,
+                        "title": wrap_untrusted_data(item.title, source="monitoring_finding"),
+                        "severity_or_priority": item.severity_or_priority,
+                        "status": item.status,
+                        "urgency_score": item.urgency_score,
+                        "impact_score": item.impact_score,
+                        "composite_priority_score": item.composite_priority_score,
+                    }
+                    for item in ranked.items
+                ],
+            }
+
+        if tool_name == "monitoring_get_status_summary":
+            from app.models.store import Store
+            from app.repositories.monitoring_repository import MonitoringRepository
+
+            store = db.scalar(select(Store).where(Store.id == store_id))
+            if store is None:
+                return {"status": "unknown"}
+            repo = MonitoringRepository()
+            state = repo.get_state(db, store_id=store.id)
+            latest = repo.get_latest_run(db, store_id=store.id)
+            open_count = len(
+                repo.list_findings(
+                    db, store_id=store.id, statuses=("open", "acknowledged"), limit=200
+                )
+            )
+            return {
+                "monitoring_status": state.status if state else "active",
+                "active_findings_count": open_count,
+                "latest_run": (
+                    {
+                        "id": str(latest.id),
+                        "status": latest.status,
+                        "trigger_type": latest.trigger_type,
+                        "evaluated_at_sim_time": latest.evaluated_at_sim_time.isoformat(),
+                        "findings_created": latest.findings_created,
+                        "findings_resolved": latest.findings_resolved,
+                    }
+                    if latest
+                    else None
+                ),
+            }
+
         raise CopilotValidationError(f"Unsupported read tool '{tool_name}'.")
 
     @staticmethod
@@ -417,6 +521,58 @@ class CopilotToolCatalog:
             GovernedToolEntry(
                 name="sim.task_desk.list_tickets",
                 description="List customer service tickets.",
+                parameters_schema={"type": "object", "properties": {}},
+                classification="read_only",
+                source="simulated_adapter",
+            ),
+            GovernedToolEntry(
+                name="monitoring_list_findings",
+                description=(
+                    "List proactive monitoring findings (MON-01, MON-05, MON-07, MON-09) "
+                    "for the store."
+                ),
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "status": {
+                            "type": "string",
+                            "enum": ["open", "acknowledged", "resolved", "dismissed"],
+                        },
+                        "activity_id": {
+                            "type": "string",
+                            "enum": ["MON-01", "MON-05", "MON-07", "MON-09"],
+                        },
+                        "severity": {
+                            "type": "string",
+                            "enum": ["critical", "high", "medium", "low"],
+                        },
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                    },
+                },
+                classification="read_only",
+                source="simulated_adapter",
+            ),
+            GovernedToolEntry(
+                name="monitoring_get_prioritized_issues",
+                description=(
+                    "Get MON-10 ranked list of unresolved monitoring findings "
+                    "and overdue tasks/tickets."
+                ),
+                parameters_schema={
+                    "type": "object",
+                    "properties": {
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                    },
+                },
+                classification="read_only",
+                source="simulated_adapter",
+            ),
+            GovernedToolEntry(
+                name="monitoring_get_status_summary",
+                description=(
+                    "Get store proactive monitoring pause/resume state, "
+                    "active finding count, and latest run summary."
+                ),
                 parameters_schema={"type": "object", "properties": {}},
                 classification="read_only",
                 source="simulated_adapter",

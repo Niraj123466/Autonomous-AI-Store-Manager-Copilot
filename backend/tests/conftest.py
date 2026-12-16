@@ -19,7 +19,9 @@ def test_database_url() -> str | None:
 
 
 @pytest.fixture()
-def db_session(test_database_url: str | None) -> Generator[Session, None, None]:
+def db_session(
+    request: pytest.FixtureRequest, test_database_url: str | None
+) -> Generator[Session, None, None]:
     """Provide an isolated transactional PostgreSQL session for integration tests."""
     if not test_database_url:
         pytest.skip("TEST_DATABASE_URL not set; skipping PostgreSQL integration test.")
@@ -35,6 +37,26 @@ def db_session(test_database_url: str | None) -> Generator[Session, None, None]:
     )
     session = testing_session_local()
     try:
+        if request.node.fspath.basename.startswith("test_copilot_"):
+            from sqlalchemy import func, select
+
+            from app.core.config import Settings
+            from app.models.organization import Organization
+            from app.models.store import Store
+            from app.services.seed_service import seed_demo_data
+
+            if session.scalar(select(Store.id).limit(1)) is None:
+                seed_demo_data(
+                    session,
+                    settings=Settings(
+                        app_env="test", demo_manager_password="DemoPassword!123"
+                    ),
+                )
+            if (session.scalar(select(func.count(Organization.id))) or 0) < 2:
+                session.add(
+                    Organization(code="org-test-secondary", name="Secondary Test Org")
+                )
+                session.flush()
         yield session
     finally:
         session.close()

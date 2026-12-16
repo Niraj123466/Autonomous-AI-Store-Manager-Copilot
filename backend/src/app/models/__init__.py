@@ -9,6 +9,7 @@ from app.models.h_approval_request import HApprovalRequest
 from app.models.hr import EmployeeAvailability, EmployeeShift, ShiftCoverageRequirement
 from app.models.mcp_server import MCPServer
 from app.models.mcp_tool import MCPTool
+from app.models.monitoring import MonitoringFinding, MonitoringRun, MonitoringState
 from app.models.organization import Organization
 from app.models.policy_record import PolicyRecord
 from app.models.pos import POSTransaction, POSTransactionItem, SalesTarget
@@ -35,6 +36,9 @@ __all__ = [
     "InventoryBalance",
     "MCPServer",
     "MCPTool",
+    "MonitoringFinding",
+    "MonitoringRun",
+    "MonitoringState",
     "OperationalTask",
     "Organization",
     "POSTransaction",

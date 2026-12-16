@@ -59,6 +59,12 @@ class Settings(BaseSettings):
     action_proposal_ttl_minutes: int = Field(default=15, ge=1)
     h_approval_ttl_minutes: int = Field(default=1440, ge=1)
 
+    # Proactive Monitoring (Feature 005) - scheduled-trigger machine auth
+    monitoring_schedule_token: str | None = None
+    monitoring_schedule_previous_token: str | None = None
+    monitoring_schedule_allowed_org_ids: str = ""
+    monitoring_schedule_allowed_store_ids: str = ""
+
 
 @lru_cache
 def get_settings() -> Settings:

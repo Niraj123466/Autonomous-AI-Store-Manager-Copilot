@@ -204,6 +204,23 @@ def replay_events(
         processed_events.append(ev)
 
     final_sim_time = simulated_clock_service.get_current_time(db, store_id)
+    if processed_count > 0:
+        store = db.scalar(select(Store).where(Store.id == store_id))
+        if store is not None:
+            from app.services.monitoring_service import MonitoringService
+
+            all_ooo = out_of_order_count == processed_count
+            MonitoringService().run_evaluation(
+                db,
+                store=store,
+                trigger_type="event_replay",
+                triggered_by_user_id=actor_user_id,
+                actor_role=actor_role,
+                evaluated_at_sim_time=final_sim_time,
+                is_out_of_order_replay=all_ooo,
+                commit=False,
+            )
+
     return {
         "processed_count": processed_count,
         "skipped_duplicate_count": 0,

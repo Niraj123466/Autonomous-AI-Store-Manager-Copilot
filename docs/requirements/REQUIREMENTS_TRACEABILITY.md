@@ -6,11 +6,11 @@ This matrix maps the current agreed scope to feature specifications, implementat
 
 | Requirement ID | Source | Requirement | Planned feature spec | Expected verification evidence |
 |---|---|---|---|---|
-| MON-01 | PDF activity 01 | Daily sales versus target; flag significant shortfalls | `005-proactive-monitoring` | Unit/integration test for target comparison, configured threshold, evidence and no duplicate finding |
-| MON-02 | PDF activity 05 | Detect out-of-stock/below-reorder products | `005-proactive-monitoring` | Inventory threshold test across relevant warehouse/location stock |
-| MON-03 | PDF activity 07 | Detect overdue deliveries/supply risks | `005-proactive-monitoring` | Delivery due/status test and persisted evidence |
-| MON-04 | PDF activity 09 | Detect insufficient upcoming shift coverage | `005-proactive-monitoring` | Shift coverage test using required coverage and availability |
-| MON-05 | PDF activity 10 | Rank unresolved issues/overdue tasks by urgency and impact | `005-proactive-monitoring` | Deterministic prioritization test with configurable criteria |
+| MON-01 | PDF activity 01 | Daily sales versus target; flag significant shortfalls | `005-proactive-monitoring` | Verified: `evaluate_mon_01` (`full_day` & `prorated_intraday` in `Store.timezone`), `test_monitoring_evaluators.py`, `test_monitoring_lifecycle.py` (15/15 Feature 005 tests + 111/111 full regression) |
+| MON-02 | PDF activity 05 | Detect out-of-stock/below-reorder products | `005-proactive-monitoring` | Verified: `evaluate_mon_05` (original `MON-05`), `test_monitoring_evaluators.py`, `test_monitoring_lifecycle.py` (concurrency, out-of-order replay, equal-sim-time resolution) |
+| MON-03 | PDF activity 07 | Detect overdue deliveries/supply risks | `005-proactive-monitoring` | Verified: `evaluate_mon_07` (original `MON-07`), `test_monitoring_evaluators.py` |
+| MON-04 | PDF activity 09 | Detect insufficient upcoming shift coverage | `005-proactive-monitoring` | Verified: `evaluate_mon_09` (original `MON-09`), `test_monitoring_evaluators.py` |
+| MON-05 | PDF activity 10 | Rank unresolved issues/overdue tasks by urgency and impact | `005-proactive-monitoring` | Verified: `rank_unresolved_issues` (original `MON-10`), `test_monitoring_prioritization.py`, `test_monitoring_lifecycle.py` |
 | AUT-11 | PDF activity 11, A | Low shelf stock: assign replenishment from available backroom stock | `006-autonomous-execution` | End-to-end task creation, eligible stock/staff checks, repeated-event idempotency and completion verification |
 | AUT-12 | PDF activity 12, H | Low total stock: prepare purchase requisition with quantity/reason | `006-autonomous-execution` | Approval-required test; denied approval and no purchase commit; approved path test |
 | AUT-13 | PDF activity 13, H | Local shortage: request transfer from location with surplus stock | `006-autonomous-execution` | Two-warehouse surplus/shortage test; approval gate and no transfer commit before approval |
