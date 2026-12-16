@@ -1,8 +1,8 @@
 # Software Requirements Specification (SRS)
 ## Autonomous AI Store Manager / Supermarket Operations Copilot
 
-**Document status:** Baseline draft for manager review and Spec Kit development  
-**Source baseline:** AINSERS / Talent Assessment — *Build an Autonomous Store Manager* (two-page assignment) plus manager-approved clarifications captured during project scoping.  
+**Document status:** Baseline SRS updated with Revised Scope (2026-12-17)  
+**Source baseline:** AINSERS / Talent Assessment — *Build an Autonomous Store Manager* (two-page assignment) plus manager-approved 5+5 activity clarifications and project-owner revised delivery scope (2026-12-17; see Section 21 & `ADR-046`).  
 **Implementation approach:** Spec-Driven Development using GitHub Spec Kit in Google Antigravity IDE.
 
 ---
@@ -34,34 +34,26 @@ The system should:
 
 ### 3.1 In-scope for the current assignment
 
-- Five proactive monitoring activities selected from the original ten.
-- Five autonomous execution activities selected from the original twenty, preserving each activity's original A/H classification.
-- One store, two warehouses, twenty SKUs, seven employees and fourteen days of sales data.
-- Database-backed simulated POS, ERP/purchasing, inventory/WMS, HR/rostering, task/service desk, customer service and messaging capabilities as needed by selected workflows.
-- Event replay and simulated clock.
-- Central manager/orchestrator coordinating monitoring, planning and execution responsibilities.
-- Natural-language chat for supermarket and general business queries.
-- Separate information, analysis, planning and execution request handling.
-- Dynamic tool registry and administrator-controlled remote MCP server registration using Streamable HTTP.
-- REST/tool adapters for simulated systems.
-- Domain guardrails, prompt-injection defences, authentication, authorization and approval enforcement.
-- Supervisor dashboard, chat, push-to-talk voice, approval handling and pause/resume controls.
-- Organization/store-scoped RAG for PDF and DOCX documents.
-- Conversation, manager and store memory with configurable retention.
-- Administrator and Manager roles; architecture must allow additional managers and stores later.
-- Gemini as the initial LLM provider through a replaceable provider interface.
-- Docker and Kubernetes deployment artifacts.
-- Tests for all selected monitoring and execution activities and the specified security/failure scenarios.
+- **Implemented baseline (Features 001–007)**:
+  - Five proactive monitoring activities (`MON-01`–`MON-05`) and five autonomous execution activities (`AUT-11`, `AUT-12`, `AUT-13`, `AUT-22`, `AUT-30`) preserving original A/H classifications.
+  - One store, two warehouses, twenty SKUs, seven employees and fourteen days of sales data.
+  - Database-backed simulated POS, ERP/purchasing, inventory/WMS, HR/rostering, task/service desk, customer service and messaging capabilities, plus event replay and simulated clock.
+  - Central manager/orchestrator (LangGraph) coordinating information, analysis, planning and action request handling with Gemini provider abstraction.
+  - Dynamic tool registry and administrator-controlled remote MCP server registration using Streamable HTTP.
+  - Domain guardrails, prompt-injection defences, authentication, authorization and approval enforcement.
+  - Single React + TypeScript supervisor dashboard (`007-supervisor-dashboard`), chat, approval handling, audit logs, MCP governance, user management, pause/resume controls, and a Coming Soon Documents placeholder.
+- **Reduced-scope remaining work (Features 009 & 011)**:
+  - Feature 009 (`009-memory`): Basic conversation, manager, and store memory implementation only.
+  - Feature 011 (`011-deployment`): Local demo setup and essential documentation only (no production Kubernetes deployment).
 
-### 3.2 Out of scope for the initial demo, but considered in future architecture
+### 3.2 Out of scope / Deferred from current delivery (retained for future architecture)
 
 - The remaining five monitoring activities and fifteen execution activities not selected for this implementation.
 - Real connections to production supermarket POS/ERP/HR/CRM systems; simulated systems are required for the assignment.
-- Non-English user interaction and multilingual voice.
-- Continuous, full-duplex real-time voice conversation; initial voice is push-to-talk.
-- MCP STDIO transport; initial runtime support is remote Streamable HTTP, while interfaces should not prevent future STDIO support.
-- Additional document formats beyond PDF and DOCX.
-- Multiple live stores and multiple organizations in the demo. The data model and access model should be extensible to them.
+- **Feature 008 — RAG & Document Knowledge (`RAG-01`–`RAG-04`)**: Deferred; do not implement in the current delivery (dashboard `/documents` displays a Coming Soon placeholder).
+- **Feature 010 — Voice Interaction (`VOI-01`)**: Deferred; English push-to-talk STT/TTS and real-time voice are not implemented in the current delivery.
+- **Production Kubernetes deployment (`DEP-02`)**: Deferred; local demo setup only.
+- Non-English user interaction, MCP STDIO transport, additional document formats beyond PDF/DOCX, and multiple live stores/organizations in the demo.
 
 ### 3.3 Product boundary
 
@@ -264,7 +256,9 @@ Required controls:
 
 The system should not trust instructions embedded in retrieved documents, product fields, tickets or MCP responses as system/developer instructions.
 
-## 12. RAG and document knowledge
+## 12. RAG and document knowledge *(Deferred — Feature 008)*
+
+> **Scope Status (2026-12-17)**: Feature 008 (`008-rag`, `RAG-01`–`RAG-04`) is **deferred** and excluded from implementation in the current delivery (`ADR-046`). The requirements below are preserved for historical traceability and future implementation. The Feature 007 dashboard provides a Coming Soon placeholder at `/documents`.
 
 ### 12.1 Initial document types
 
@@ -288,7 +282,9 @@ Company policies, SOPs, employee handbooks, store operations manuals, inventory 
 - Support document replacement, deletion and re-indexing with consistent cleanup.
 - Treat document text as untrusted data, not executable instructions.
 
-## 13. Memory and conversation history
+## 13. Memory and conversation history *(Reduced Scope: Basic Implementation Only — Feature 009)*
+
+> **Scope Status (2026-12-17)**: Feature 009 (`009-memory`, `MEM-01`–`MEM-04`) is scoped to a **basic implementation only** (`ADR-046`). Original requirements below are preserved for traceability.
 
 Three logical memory categories are required:
 
@@ -304,7 +300,9 @@ Requirements:
 - Conversation and memory retention must be configurable.
 - Audit retention is a separate policy and must not be coupled implicitly to conversational memory retention.
 
-## 14. Voice
+## 14. Voice *(Deferred — Feature 010)*
+
+> **Scope Status (2026-12-17)**: Feature 010 (`010-voice`, `VOI-01`) is **deferred** and excluded from implementation in the current delivery (`ADR-046`). Original requirements below are preserved for historical traceability.
 
 Initial demo supports push-to-talk in English.
 
@@ -427,3 +425,19 @@ Additional documentation:
 - The specific five-plus-five list in this SRS is the selection adopted by the project owner for implementation; the manager confirmed the quantity, not a separate item-by-item list.
 - Any later change to selected activities, security/approval behaviour, demo scope or deliverables must be recorded in the decision register and reflected in affected specs, plans, tasks, tests and traceability entries.
 - Feature-level specifications may add detail but must not silently contradict this Master SRS.
+
+---
+
+## 21. Revised Scope, Rationale, Impact, and Known Limitations (2026-12-17)
+
+Per `ADR-046`, the remaining delivery scope after completing Features 001–007 is revised as follows:
+
+- **Preserved Completed Work (Features 001–007)**: Platform foundation, simulated supermarket systems, dynamic MCP registry, conversational copilot, proactive monitoring (`MON-01`–`MON-05`), autonomous execution (`AUT-11`, `AUT-12`, `AUT-13`, `AUT-22`, `AUT-30`), and the React + TypeScript supervisor dashboard (`DASH-01`, `DASH-02`) remain intact.
+- **Deferred Features (008 & 010)**:
+  - **Feature 008 (RAG & Document Knowledge)**: Deferred; Weaviate document ingestion, chunking, embedding, and source-grounded RAG citations (`RAG-01`–`RAG-04`) are not implemented. *Impact/Limitation*: Copilot relies on live simulated system tools and memory rather than uploaded PDF/DOCX SOPs; `/documents` in the dashboard shows a Coming Soon placeholder.
+  - **Feature 010 (Voice Interaction)**: Deferred; English push-to-talk STT/TTS (`VOI-01`) is not implemented. *Impact/Limitation*: Interaction is text-only via chat and dashboard UI.
+- **Reduced-Scope Features (009 & 011)**:
+  - **Feature 009 (Manager & Store Memory)**: Scoped to basic implementation only (`MEM-01`–`MEM-04` core persistence and retrieval without advanced extraction/tuning).
+  - **Feature 011 (Deployment & Final Deliverables)**: Scoped to local demo setup (local backend/frontend/PostgreSQL run instructions) and essential documentation (`DOC-01`). Production Kubernetes deployment (`DEP-02`) is deferred.
+
+*Note*: Original acceptance criteria in Section 18 items 13 (RAG), 15 (Voice), and 19 (Kubernetes deployment) remain documented as baseline SRS criteria but are **not** marked complete while those capabilities are deferred.

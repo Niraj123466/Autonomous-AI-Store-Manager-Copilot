@@ -16,6 +16,10 @@ venv/
 .env.*
 !.env.example
 
+# Node.js / Frontend
+node_modules/
+*.log
+
 # OS & Editors
 .DS_Store
 Thumbs.db

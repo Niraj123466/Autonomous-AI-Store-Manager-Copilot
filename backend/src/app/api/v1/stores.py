@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
-from app.core.deps import AuthenticatedContext, get_db, require_store_access
+from app.core.deps import AuthenticatedContext, get_current_context, get_db, require_store_access
 from app.schemas.store import (
     EmployeeListResponse,
     EmployeeOut,
@@ -15,12 +15,23 @@ from app.schemas.store import (
     SkuListResponse,
     SkuOut,
     StoreDetail,
+    StoreListResponse,
     WarehouseListResponse,
     WarehouseOut,
 )
 from app.services import store_service
 
 router = APIRouter(prefix="/stores", tags=["stores"])
+
+
+@router.get("", response_model=StoreListResponse)
+def list_stores_endpoint(
+    ctx: Annotated[AuthenticatedContext, Depends(get_current_context)],
+    db: Annotated[Session, Depends(get_db)],
+) -> StoreListResponse:
+    """List stores scoped strictly to the authenticated principal's organization or assigned store."""
+    items = store_service.list_stores(db, ctx=ctx)
+    return StoreListResponse(items=[StoreDetail.model_validate(s) for s in items])
 
 
 @router.get("/{store_id}", response_model=StoreDetail)

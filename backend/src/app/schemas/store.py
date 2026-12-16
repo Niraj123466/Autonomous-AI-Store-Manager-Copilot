@@ -18,6 +18,10 @@ class StoreDetail(BaseModel):
     is_active: bool
 
 
+class StoreListResponse(BaseModel):
+    items: list[StoreDetail]
+
+
 class WarehouseOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

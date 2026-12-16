@@ -49,3 +49,9 @@
 - **Verification**:
   - Verified `0006_autonomous_execution` upgrade, downgrade to `0005_proactive_monitoring`, and re-upgrade on disposable PostgreSQL DBs.
   - Verified `ruff check src tests`, `mypy src`, and full `pytest` regression suite (Features 001–006).
+
+- **2026-12-17 — Feature 007 (`007-supervisor-dashboard`)**:
+  - Completed `/speckit-specify`, `/speckit-clarify`, `/speckit-plan`, `/speckit-tasks`, and `/speckit-implement`.
+  - Added additive `GET /api/v1/stores` endpoint (`backend/src/app/api/v1/stores.py`, `store_service.py`, `store_repository.py`, `schemas/store.py`) with server-side organization and Manager store isolation (`backend/tests/integration/test_stores_list.py` passed).
+  - Built React 19 + TypeScript + Vite supervisor dashboard in `frontend/` covering all 10 views (`OverviewPage`, `CopilotPage`, `ApprovalsPage`, `TasksExecutionPage`, `MonitoringPage`, `AuditLogsPage`, `McpGovernancePage`, `UserManagementPage`, `DocumentsPage` Coming Soon placeholder, and `LoginPage`).
+  - Verified `npm --prefix frontend test` (6/6 test files, 11/11 tests passed), `npm --prefix frontend run build` (`tsc -b && vite build` succeeded), and zero `dangerouslySetInnerHTML` usage.

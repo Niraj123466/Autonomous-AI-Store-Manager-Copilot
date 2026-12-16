@@ -20,19 +20,19 @@ This register separates confirmed decisions from proposed design decisions and i
 | ADR-013 | Agent orchestration | LangGraph | Confirmed | Agreed stack; exact graph/node decomposition remains a design task. |
 | ADR-014 | Database | PostgreSQL | Confirmed | Primary relational persistence. |
 | ADR-015 | Frontend | React + TypeScript | Confirmed | Single web application for dashboard/chat/voice/admin. |
-| ADR-016 | Vector database | Weaviate | Confirmed | RAG vector storage. |
+| ADR-016 | Vector database | Weaviate | Confirmed (Deferred via `ADR-046`) | RAG vector storage; deferred with Feature 008 (`008-rag`). |
 | ADR-017 | Cache/message infrastructure | Redis | Confirmed at technology level | Exact use cases and deployment topology remain to be planned. |
 | ADR-018 | Testing | Pytest | Confirmed | Backend and workflow tests. |
-| ADR-019 | Container/deployment | Docker + Kubernetes | Confirmed | External services may be independently deployed. |
+| ADR-019 | Container/deployment | Docker + Kubernetes | Confirmed (K8s deferred via `ADR-046`) | Local demo setup only in current scope; production Kubernetes deployment deferred. |
 | ADR-020 | LLM provider | Gemini API primary behind configurable provider abstraction | Confirmed | Exact model/version selected and benchmarked during technical planning. |
-| ADR-021 | Voice interaction | Push-to-talk in initial demo | Confirmed | Real-time conversational voice is future extensibility. |
-| ADR-022 | RAG file formats | PDF and DOCX initially | Confirmed | Other formats excluded from initial demo. |
-| ADR-023 | Memory | Conversation, manager and store memory; configurable conversation/memory retention; separate audit retention | Confirmed | Memory must not override policies/permissions. |
+| ADR-021 | Voice interaction | Push-to-talk in initial demo | Confirmed (Deferred via `ADR-046`) | Voice (`010-voice`) deferred from current delivery. |
+| ADR-022 | RAG file formats | PDF and DOCX initially | Confirmed (Deferred via `ADR-046`) | RAG (`008-rag`) deferred from current delivery. |
+| ADR-023 | Memory | Conversation, manager and store memory; configurable conversation/memory retention; separate audit retention | Confirmed (Basic scope via `ADR-046`) | Memory must not override policies/permissions; Feature 009 scoped to basic implementation only. |
 | ADR-024 | MCP transport | Remote Streamable HTTP initially; architecture extensible to STDIO | Confirmed | STDIO is not an initial demo requirement. |
 | ADR-025 | MCP tool activation | Administrator reviews/approves tools and configures permissions before activation | Confirmed | New write tools denied by default. |
 | ADR-026 | MCP registration methods | Dashboard and configuration-based registration | Confirmed | Supports UI administration and deployment automation. |
-| ADR-027 | Document upload | Through supervisor dashboard | Confirmed | Role/scope controls apply. |
-| ADR-028 | Kubernetes packaging | Copilot container deployable as Kubernetes workload; dependencies may be external services | Confirmed | Avoids forcing DB/vector store/broker into same pod. |
+| ADR-027 | Document upload | Through supervisor dashboard | Confirmed (Deferred via `ADR-046`) | Role/scope controls apply; Feature 007 provides Coming Soon placeholder until Feature 008 is implemented. |
+| ADR-028 | Kubernetes packaging | Copilot container deployable as Kubernetes workload; dependencies may be external services | Confirmed (Deferred via `ADR-046`) | Production Kubernetes deployment deferred; local demo setup only. |
 | ADR-029 | ORM | SQLAlchemy | Proposed | Validate in platform technical plan. |
 | ADR-030 | API schema validation | Pydantic | Proposed | Suitable with FastAPI; confirm version/config in plan. |
 | ADR-031 | Background jobs | PostgreSQL-backed persistent execution-job queue (`autonomous_execution_jobs`) + dedicated Python worker (`SELECT ... FOR UPDATE SKIP LOCKED` with lease expiration and recovery) + Kubernetes CronJob / authenticated scheduled trigger for periodic scans; Redis/Celery not required initially | Confirmed (via 006 plan) | Guarantees transactional job enqueueing with `SimulatedEvent`/`MonitoringFinding`, restart durability, lease-based crash recovery, and zero dual-write split-brain. Redis/Celery rejected to avoid broker/DB state divergence; CronJob-only rejected because it cannot support event-driven wakeup, backoff retries, or `awaiting_task_completion` state. |
@@ -50,6 +50,7 @@ This register separates confirmed decisions from proposed design decisions and i
 | ADR-043 | Ephemeral turn-level LangGraph state vs. PostgreSQL domain persistence | Keep single-turn LangGraph execution state ephemeral (no `langgraph-checkpoint-postgres` or checkpoint tables); persist `Conversation`, `ConversationMessage`, `ActionProposal`, `HApprovalRequest`, and `TransferRequest` in PostgreSQL; rebuild context from messages and restart interrupted in-progress LLM turns; use atomic claim + `idempotency_key` + `/reconcile` for crash recovery | Confirmed (via 004 clarify/plan) | Avoids unnecessary checkpoint tables (not mandated by SRS) while guaranteeing restart durability and no blind duplicate writes on crash. |
 | ADR-044 | Conversation retention vs. audit retention | Default `30d` configurable conversation retention + user-initiated conversation deletion, strictly decoupled from append-only `AuditLog` retention | Confirmed (via 004 clarify) | Satisfies `ADR-023` and `SEC-05` without risking audit trail loss. |
 | ADR-045 | Reusable `HApprovalRequest` and WMS `TransferRequest` boundaries | Separate formal H-type approval (`HApprovalRequest` + `HApprovalService` outside LangGraph, reusable by Feature 006) from chat confirmation; `AUT-12` reuses `PurchaseRequisition` (`status='pending'`); `AUT-13` adds WMS-owned `TransferRequest` (`status='pending'`, zero inventory mutation until formal approval); authorized Manager (store scope) or Administrator (org scope) may approve/reject without silent self-approval restrictions | Confirmed (via 004 plan) | Preserves `ADR-005`/`ADR-006` A/H governance without mutating Feature 002 `purchase_requisitions` or `inventory_balances` before formal approval. |
+| ADR-046 | Revised Phase-2 delivery scope | Preserve Features 001–007; defer Feature 008 (`008-rag`) and Feature 010 (`010-voice`); scope Feature 009 (`009-memory`) to basic implementation only; scope Feature 011 (`011-deployment`) to local demo setup and essential documentation only (no production Kubernetes deployment) | Accepted (2026-12-17) | Focuses remaining delivery on core memory, local runnable demo, and essential docs without disturbing completed Features 001–007. |
 
 ## Current selected activity list
 
@@ -80,3 +81,17 @@ For each new decision, record:
 - Consequences/trade-offs:
 - Affected requirements/specs/tasks/tests:
 - Approval/source:
+
+### Recorded Change-Control Entry: `ADR-046`
+
+- **ADR ID**: `ADR-046`
+- **Date**: `2026-12-17`
+- **Status**: `Accepted`
+- **Context/problem**: Features `001`–`007` are implemented and verified. Completing full-scale RAG ingestion (`008-rag`), push-to-talk voice (`010-voice`), and production Kubernetes manifests (`DEP-02`) adds infrastructure and external-vendor complexity not needed for the core local demonstration.
+- **Decision**: Preserve Features `001`–`007` as-is; defer Feature `008` (RAG & Document Knowledge) and Feature `010` (Voice Interaction); scope Feature `009` (Manager & Store Memory) to a basic implementation only; scope Feature `011` (Deployment & Final Deliverables) to local demo setup and essential documentation only (no production Kubernetes deployment).
+- **Alternatives considered**: Implementing all 11 features at full production scope (rejected due to time/infrastructure overhead for Weaviate, STT/TTS vendors, and Kubernetes cluster validation).
+- **Consequences/trade-offs**:
+  - *Impact*: Copilot operates without uploaded PDF/DOCX RAG retrieval (`/documents` remains a Coming Soon placeholder), interaction is text-only without voice, memory is basic, and deployment targets local demo execution rather than Kubernetes.
+  - *Preservation*: All original requirements (`RAG-01`–`04`, `VOI-01`, `DEP-02`) remain in `MASTER_SRS.md` and `REQUIREMENTS_TRACEABILITY.md` marked `Deferred` so they can be resumed later without redesign.
+- **Affected requirements/specs/tasks/tests**: `RAG-01`–`RAG-04` (Deferred), `MEM-01`–`MEM-04` (Basic Scope), `VOI-01` (Deferred), `DEP-01` (Local Demo Only), `DEP-02` (Deferred), `DOC-01` (Essential Docs Only).
+- **Approval/source**: Project-owner revised delivery scope direction (2026-12-17). Note: External manager approval is not claimed for this phase-2 scope reduction.

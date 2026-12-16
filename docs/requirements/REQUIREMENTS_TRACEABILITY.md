@@ -2,6 +2,8 @@
 
 This matrix maps the current agreed scope to feature specifications, implementation areas and evidence. Feature folder numbers are proposed and may be adjusted to match the initialized Spec Kit repository, but IDs should remain stable.
 
+> **Revised Scope Status (2026-12-17, `ADR-046`)**: Features `001`–`007` are implemented. Features `008-rag` and `010-voice` are **Deferred** (do not implement). Feature `009-memory` is **Basic Scope** (not yet implemented). Feature `011-deployment` is **Local Demo Setup & Essential Docs Only** (no production Kubernetes deployment). Original requirements are preserved below for historical traceability; deferred requirements are never marked complete.
+
 ## 1. Assignment activities
 
 | Requirement ID | Source | Requirement | Planned feature spec | Expected verification evidence |
@@ -40,20 +42,20 @@ This matrix maps the current agreed scope to feature specifications, implementat
 | SEC-03 | Server-side authorization and policy enforcement | `001-platform-foundation` / `003` / `006` | Role/tool authorization tests |
 | SEC-04 | Store/organization-scoped access | `001-platform-foundation` | Cross-scope denial tests |
 | SEC-05 | Secrets protection and audit history | `001-platform-foundation` | Secret scan/config test and audit persistence test |
-| RAG-01 | PDF/DOCX upload from dashboard | `008-rag` | Upload validation and ingestion tests |
-| RAG-02 | Parse, chunk, embed and index documents in Weaviate | `008-rag` | Ingestion/retrieval integration tests |
-| RAG-03 | Organization/store/department access filtering | `008-rag` | Cross-scope retrieval denial tests |
-| RAG-04 | Source-grounded responses | `008-rag` | Retrieved answer includes document/source references |
-| MEM-01 | Conversation memory | `009-memory` | Follow-up/context continuity tests |
-| MEM-02 | Manager preference memory | `009-memory` | Preference extraction, retrieval and edit/delete tests |
-| MEM-03 | Store memory | `009-memory` | Authorized store memory retrieval tests |
-| MEM-04 | Configurable conversation/memory retention; separate audit retention | `009-memory` | Retention configuration tests |
-| VOI-01 | English push-to-talk STT → copilot → TTS | `010-voice` | Audio input/response integration tests; same authorization pipeline test |
-| DASH-01 | Monitoring, tasks, approvals and activity dashboard | `007-supervisor-dashboard` | UI workflow tests |
-| DASH-02 | Pause/resume autonomous operations | `007-supervisor-dashboard` / monitoring | Worker state transition and no-execution-while-paused test |
-| DEP-01 | Docker containerization | `011-deployment` | Image build and container smoke test |
-| DEP-02 | Kubernetes deployability | `011-deployment` | Manifest validation and deployment/readiness smoke test |
-| DOC-01 | README, SRS, architecture, contracts, ERD and operating instructions | `011-deployment` / documentation | Documentation review checklist |
+| RAG-01 | PDF/DOCX upload from dashboard | `008-rag` | **Deferred** (`ADR-046`; not implemented; Feature 007 `/documents` shows Coming Soon placeholder) |
+| RAG-02 | Parse, chunk, embed and index documents in Weaviate | `008-rag` | **Deferred** (`ADR-046`; not implemented) |
+| RAG-03 | Organization/store/department access filtering | `008-rag` | **Deferred** (`ADR-046`; not implemented) |
+| RAG-04 | Source-grounded responses | `008-rag` | **Deferred** (`ADR-046`; not implemented) |
+| MEM-01 | Conversation memory | `009-memory` | **Basic Scope — Pending** (`ADR-046`; basic implementation only, not yet implemented) |
+| MEM-02 | Manager preference memory | `009-memory` | **Basic Scope — Pending** (`ADR-046`; basic implementation only, not yet implemented) |
+| MEM-03 | Store memory | `009-memory` | **Basic Scope — Pending** (`ADR-046`; basic implementation only, not yet implemented) |
+| MEM-04 | Configurable conversation/memory retention; separate audit retention | `009-memory` | **Basic Scope — Pending** (`ADR-046`; basic implementation only, not yet implemented) |
+| VOI-01 | English push-to-talk STT → copilot → TTS | `010-voice` | **Deferred** (`ADR-046`; not implemented) |
+| DASH-01 | Monitoring, tasks, approvals and activity dashboard | `007-supervisor-dashboard` | Verified: `frontend/` React+TS dashboard (10 views), `GET /api/v1/stores` (`test_stores_list.py`), `npm test` (6/6 files, 11/11 tests), `npm run build` |
+| DASH-02 | Pause/resume autonomous operations | `007-supervisor-dashboard` / monitoring | Verified: `OverviewPage` & `TasksExecutionPage` pause/resume controls + `overview-and-pause.test.tsx`, `tasks-and-monitoring.test.tsx` |
+| DEP-01 | Docker containerization | `011-deployment` | **Reduced Scope — Pending** (`ADR-046`; local demo setup only) |
+| DEP-02 | Kubernetes deployability | `011-deployment` | **Deferred** (`ADR-046`; no production Kubernetes deployment in current delivery) |
+| DOC-01 | README, SRS, architecture, contracts, ERD and operating instructions | `011-deployment` / documentation | **Reduced Scope — Pending** (`ADR-046`; essential documentation and local run instructions only) |
 | AI-01 | Record AI prompts, reviews and fixes | Project-wide | `docs/ai-usage-log.md` review |
 
 ## 3. Cross-cutting test scenarios

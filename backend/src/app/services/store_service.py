@@ -14,6 +14,19 @@ from app.models.warehouse import Warehouse
 from app.repositories import store_repository
 
 
+def list_stores(db: Session, *, ctx: AuthenticatedContext) -> list[Store]:
+    """Return stores visible to the authenticated principal (org-scoped for Admin, assigned store for Manager)."""
+    if ctx.role == "Administrator":
+        return store_repository.list_stores_for_organization(
+            db, organization_id=ctx.organization_id
+        )
+    if ctx.store_id is None:
+        return []
+    return store_repository.list_stores_for_manager(
+        db, organization_id=ctx.organization_id, store_id=ctx.store_id
+    )
+
+
 def get_store(db: Session, *, ctx: AuthenticatedContext, store_id: uuid.UUID) -> Store:
     store = store_repository.get_store_by_id(
         db, store_id=store_id, organization_id=ctx.organization_id

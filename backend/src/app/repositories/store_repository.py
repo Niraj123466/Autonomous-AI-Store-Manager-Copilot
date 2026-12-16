@@ -12,6 +12,30 @@ from app.models.store import Store
 from app.models.warehouse import Warehouse
 
 
+def list_stores_for_organization(
+    db: Session, *, organization_id: uuid.UUID
+) -> list[Store]:
+    return list(
+        db.scalars(
+            select(Store)
+            .where(Store.organization_id == organization_id)
+            .order_by(Store.code, Store.id)
+        ).all()
+    )
+
+
+def list_stores_for_manager(
+    db: Session, *, organization_id: uuid.UUID, store_id: uuid.UUID
+) -> list[Store]:
+    return list(
+        db.scalars(
+            select(Store)
+            .where(Store.organization_id == organization_id, Store.id == store_id)
+            .order_by(Store.code, Store.id)
+        ).all()
+    )
+
+
 def get_store_by_id(
     db: Session, *, store_id: uuid.UUID, organization_id: uuid.UUID
 ) -> Store | None:

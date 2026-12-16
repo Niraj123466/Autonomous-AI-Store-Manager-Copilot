@@ -44,11 +44,11 @@ Use a separate Spec Kit feature cycle for each substantial capability. Suggested
 4. Conversational copilot: chat, Gemini provider abstraction, intent routing, information/analysis/planning/action paths, domain guardrail.
 5. Proactive monitoring: MON-01 through MON-05.
 6. Autonomous execution: AUT-11, AUT-12, AUT-13, AUT-22 and AUT-30.
-7. Supervisor dashboard: findings, tasks, approvals, activity/audit, pause/resume, integration/document management.
-8. RAG: PDF/DOCX upload, parsing, chunking, embeddings, Weaviate retrieval, scope filters and citations.
-9. Memory: conversation, manager and store memory, controls and retention.
-10. Voice: English push-to-talk STT/TTS through the same guarded pipeline.
-11. Deployment and final verification: Docker, Kubernetes, docs, tests and simulated-day demo.
+7. Supervisor dashboard: findings, tasks, approvals, activity/audit, pause/resume, integration/document placeholder *(Implemented — Feature 007)*.
+8. RAG: PDF/DOCX upload, parsing, chunking, embeddings, Weaviate retrieval, scope filters and citations *(Deferred via `ADR-046` — do not implement)*.
+9. Memory: conversation, manager and store memory, controls and retention *(Basic implementation only via `ADR-046`)*.
+10. Voice: English push-to-talk STT/TTS through the same guarded pipeline *(Deferred via `ADR-046` — do not implement)*.
+11. Deployment and final verification: local demo setup, essential docs, tests and simulated-day demo *(Reduced scope via `ADR-046`; no production Kubernetes deployment)*.
 
 Adjust dependency order if plan analysis demonstrates a better sequence, but do not begin dependent features before their required foundation exists.
 
