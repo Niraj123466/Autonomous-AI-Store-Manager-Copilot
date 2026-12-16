@@ -29,7 +29,7 @@ def list_stores_endpoint(
     ctx: Annotated[AuthenticatedContext, Depends(get_current_context)],
     db: Annotated[Session, Depends(get_db)],
 ) -> StoreListResponse:
-    """List stores scoped strictly to the authenticated principal's organization or assigned store."""
+    """List stores scoped to the authenticated principal's org or assigned store."""
     items = store_service.list_stores(db, ctx=ctx)
     return StoreListResponse(items=[StoreDetail.model_validate(s) for s in items])
 

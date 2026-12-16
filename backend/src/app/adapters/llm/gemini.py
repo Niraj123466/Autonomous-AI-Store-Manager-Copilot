@@ -31,7 +31,7 @@ class GeminiLLMProvider(LLMProvider):
         self,
         *,
         api_key: str | None,
-        model: str = "gemini-2.5-flash",
+        model: str = "gemini-3.5-flash-lite",
         timeout_seconds: float = 30.0,
         max_retries: int = 2,
         client: Any | None = None,
@@ -130,7 +130,7 @@ class GeminiLLMProvider(LLMProvider):
         config = types.GenerateContentConfig(
             system_instruction=system_instruction,
             response_mime_type="application/json",
-            response_schema=response_schema,
+            response_json_schema=response_schema.model_json_schema(),
             temperature=0.1,
         )
         response = self._call_with_retries(

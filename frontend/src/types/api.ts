@@ -51,11 +51,12 @@ export interface StoreListResponse {
 
 export interface DailySummaryOut {
   sale_date: string;
-  actual_amount: string;
-  target_amount: string;
-  variance: string;
-  shortfall_pct: string;
-  return_amount?: string;
+  gross_sales_amount: string;
+  returns_amount: string;
+  net_sales_amount: string;
+  target_amount: string | null;
+  variance: string | null;
+  shortfall_pct: string | null;
 }
 
 export interface InventoryBalanceOut {
@@ -72,9 +73,12 @@ export interface InventoryBalanceOut {
 }
 
 export interface ShiftCoverageOut {
-  target_date?: string;
-  scheduled_count: number;
+  shift_date: string;
+  window_start: string;
+  window_end: string;
+  role_required: string;
   required_count: number;
+  scheduled_count: number;
   shortfall: number;
 }
 
@@ -103,6 +107,11 @@ export interface ConversationMessageOut {
   role: "user" | "assistant" | "system";
   content: string;
   intent?: string | null;
+  evidence_json?: {
+    tools_used?: string[];
+    kpis?: Record<string, unknown>;
+    [key: string]: unknown;
+  } | null;
   evidence?: {
     tools_used?: string[];
     kpis?: Record<string, unknown>;
@@ -115,9 +124,13 @@ export interface ConversationMessageOut {
 export interface ActionProposalOut {
   id: string;
   conversation_id: string;
+  message_id?: string | null;
   proposed_by_user_id: string;
-  target_type: string;
-  tool_name: string;
+  target_type?: string;
+  tool_source?: string;
+  tool_identifier: string;
+  tool_name?: string;
+  validated_arguments_json?: Record<string, unknown>;
   status:
     | "pending_confirmation"
     | "executing"
@@ -130,6 +143,7 @@ export interface ActionProposalOut {
   impact_summary: string;
   requires_h_approval: boolean;
   h_approval_request_id?: string | null;
+  decision_reason?: string | null;
   expires_at: string;
   verification_evidence_json?: Record<string, unknown> | null;
   created_at: string;
@@ -349,7 +363,8 @@ export interface AuditLogOut {
   target_type: string | null;
   target_id: string | null;
   details: Record<string, unknown> | null;
-  created_at: string;
+  occurred_at: string;
+  created_at?: string;
 }
 
 export interface AuditLogListResponse {

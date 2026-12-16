@@ -29,9 +29,33 @@ describe("Store Overview, Monitoring Findings & Pause/Resume (DASH-01, DASH-02)"
         return jsonResponse({ store_id: DEMO_STORE_1.id, status: execStatus, reason: execReason });
       }
       if (url.includes("/monitoring/state")) return jsonResponse({ store_id: DEMO_STORE_1.id, status: "active" });
-      if (url.includes("/pos/daily-summary")) return jsonResponse([]);
+      if (url.includes("/pos/daily-summary")) {
+        return jsonResponse([
+          {
+            sale_date: "2026-12-17",
+            gross_sales_amount: "1200.00",
+            returns_amount: "50.00",
+            net_sales_amount: "1150.00",
+            target_amount: "1500.00",
+            variance: "-350.00",
+            shortfall_pct: "23.33",
+          },
+        ]);
+      }
       if (url.includes("/wms/inventory")) return jsonResponse([]);
-      if (url.includes("/hr/coverage")) return jsonResponse({ scheduled_count: 5, required_count: 5, shortfall: 0 });
+      if (url.includes("/hr/coverage")) {
+        return jsonResponse([
+          {
+            shift_date: "2026-12-17",
+            window_start: "2026-12-17T08:00:00Z",
+            window_end: "2026-12-17T16:00:00Z",
+            role_required: "cashier",
+            scheduled_count: 5,
+            required_count: 5,
+            shortfall: 0,
+          },
+        ]);
+      }
       if (url.includes("/simulation/clock")) return jsonResponse({ current_sim_time: "2026-12-17T12:00:00Z" });
       if (url.includes("/monitoring/findings")) return jsonResponse([]);
       if (url.includes("/copilot/approvals")) return jsonResponse([]);

@@ -149,3 +149,35 @@ def test_gemini_timeout_and_tool_call_extraction() -> None:
     assert len(result.tool_calls) == 1
     assert result.tool_calls[0].arguments == {"sku": "SKU-01"}
 
+
+def test_gemini_structured_output_uses_response_json_schema_for_dict_fields() -> None:
+    """Verify dict[str, Any] models use response_json_schema cleanly."""
+
+    class _DraftWithDict(BaseModel):
+        tool_name: str
+        arguments: dict[str, Any]
+
+    captured_configs: list[Any] = []
+
+    class _CaptureModels:
+        def generate_content(self, *, model: str, contents: Any, config: Any) -> Any:
+            captured_configs.append(config)
+            return SimpleNamespace(
+                text='{"tool_name": "desk.create_task", "arguments": {"priority": "high"}}',
+                usage_metadata=None,
+            )
+
+    provider = GeminiLLMProvider(
+        api_key="test-key",
+        client=SimpleNamespace(models=_CaptureModels()),
+    )
+    res = provider.generate_structured(
+        [LLMMessage(role="user", content="Create a task")],
+        _DraftWithDict,
+        system_instruction="sys",
+    )
+    assert isinstance(res.parsed, _DraftWithDict)
+    assert res.parsed.arguments == {"priority": "high"}
+    assert captured_configs[0].response_json_schema is not None
+    assert captured_configs[0].response_schema is None
+

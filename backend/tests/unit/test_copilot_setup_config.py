@@ -31,7 +31,7 @@ def test_copilot_settings_defaults_and_bounds() -> None:
     """Verify Feature 004 fallback/bootstrap defaults and positive validation bounds (T002)."""
     settings = Settings(_env_file=None)
     assert settings.gemini_api_key is None
-    assert settings.gemini_model == "gemini-2.5-flash"
+    assert settings.gemini_model == "gemini-3.5-flash-lite"
     assert settings.llm_timeout_seconds == 30.0
     assert settings.conversation_retention_days == 30
     assert settings.action_proposal_ttl_minutes == 15

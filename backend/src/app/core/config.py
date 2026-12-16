@@ -53,7 +53,7 @@ class Settings(BaseSettings):
     # Conversational Copilot (Feature 004) - fallback/bootstrap defaults
     # PolicyRecord remains authoritative for organization/store-scoped TTLs.
     gemini_api_key: str | None = None
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     llm_timeout_seconds: float = Field(default=30.0, gt=0.0)
     conversation_retention_days: int = Field(default=30, ge=1)
     action_proposal_ttl_minutes: int = Field(default=15, ge=1)

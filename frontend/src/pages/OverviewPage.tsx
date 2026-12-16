@@ -19,10 +19,22 @@ export function OverviewPage() {
     action: "pause" | "resume";
   } | null>(null);
 
-  const summaryQuery = useQuery({
-    queryKey: ["daily-summary", activeStoreId],
-    queryFn: () => storeApi.getDailySummary(activeStoreId!),
+  const clockQuery = useQuery({
+    queryKey: ["sim-clock", activeStoreId],
+    queryFn: () => storeApi.getSimClock(activeStoreId!),
     enabled: !!activeStoreId,
+    refetchInterval: 30_000,
+  });
+
+  const simDate = clockQuery.data?.current_sim_time?.slice(0, 10);
+  const summaryStartDate = simDate
+    ? new Date(Date.parse(`${simDate}T00:00:00Z`) - 14 * 86_400_000).toISOString().slice(0, 10)
+    : undefined;
+
+  const summaryQuery = useQuery({
+    queryKey: ["daily-summary", activeStoreId, summaryStartDate, simDate],
+    queryFn: () => storeApi.getDailySummary(activeStoreId!, summaryStartDate!, simDate!),
+    enabled: !!activeStoreId && !!summaryStartDate && !!simDate,
     refetchInterval: 30_000,
   });
 
@@ -33,16 +45,9 @@ export function OverviewPage() {
   });
 
   const coverageQuery = useQuery({
-    queryKey: ["coverage", activeStoreId],
-    queryFn: () => storeApi.getShiftCoverage(activeStoreId!),
-    enabled: !!activeStoreId,
-  });
-
-  const clockQuery = useQuery({
-    queryKey: ["sim-clock", activeStoreId],
-    queryFn: () => storeApi.getSimClock(activeStoreId!),
-    enabled: !!activeStoreId,
-    refetchInterval: 30_000,
+    queryKey: ["coverage", activeStoreId, simDate],
+    queryFn: () => storeApi.getShiftCoverage(activeStoreId!, simDate!),
+    enabled: !!activeStoreId && !!simDate,
   });
 
   const monStateQuery = useQuery({
@@ -251,10 +256,10 @@ export function OverviewPage() {
         <div className="rounded-xl border border-slate-200 bg-white p-4">
           <div className="text-xs font-medium text-slate-500">Latest Daily Sales</div>
           <div className="mt-1 text-2xl font-semibold text-slate-900">
-            {latestSales ? `$${latestSales.actual_amount}` : "—"}
+            {latestSales ? `$${latestSales.net_sales_amount}` : "—"}
           </div>
           <div className="mt-1 text-xs text-slate-500">
-            Target: {latestSales ? `$${latestSales.target_amount}` : "—"}
+            Target: {latestSales?.target_amount ? `$${latestSales.target_amount}` : "—"}
           </div>
         </div>
 
@@ -267,12 +272,12 @@ export function OverviewPage() {
         <div className="rounded-xl border border-slate-200 bg-white p-4">
           <div className="text-xs font-medium text-slate-500">Shift Coverage</div>
           <div className="mt-1 text-2xl font-semibold text-slate-900">
-            {coverageQuery.data
-              ? `${coverageQuery.data.scheduled_count}/${coverageQuery.data.required_count}`
+            {coverageQuery.data && coverageQuery.data.length > 0
+              ? `${coverageQuery.data.reduce((s, c) => s + c.scheduled_count, 0)}/${coverageQuery.data.reduce((s, c) => s + c.required_count, 0)}`
               : "—"}
           </div>
           <div className="mt-1 text-xs text-slate-500">
-            Shortfall: {coverageQuery.data?.shortfall ?? 0}
+            Shortfall: {coverageQuery.data?.reduce((s, c) => s + c.shortfall, 0) ?? 0}
           </div>
         </div>
 

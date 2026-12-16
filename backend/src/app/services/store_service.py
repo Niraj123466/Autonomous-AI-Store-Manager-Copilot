@@ -15,7 +15,7 @@ from app.repositories import store_repository
 
 
 def list_stores(db: Session, *, ctx: AuthenticatedContext) -> list[Store]:
-    """Return stores visible to the authenticated principal (org-scoped for Admin, assigned store for Manager)."""
+    """Return stores visible to the principal (org-scoped for Admin, assigned store for Manager)."""
     if ctx.role == "Administrator":
         return store_repository.list_stores_for_organization(
             db, organization_id=ctx.organization_id
