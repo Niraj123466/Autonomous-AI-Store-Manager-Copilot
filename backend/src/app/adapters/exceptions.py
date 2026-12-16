@@ -390,3 +390,46 @@ class InvalidAutonomousPolicyError(AutonomousExecutionError):
         details: Any = None,
     ) -> None:
         super().__init__(code=code, message=message, status_code=422, details=details)
+
+
+class MemoryError(SimulatedSystemError):
+    """Base domain exception for Feature 009 Manager & Store Memory operations."""
+
+
+class MemoryForbiddenError(MemoryError):
+    """Raised on unauthorized or cross-tenant/cross-store memory access."""
+
+    def __init__(
+        self,
+        message: str = "Access to this memory resource is forbidden.",
+        *,
+        code: str = "MEMORY_FORBIDDEN",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=403, details=details)
+
+
+class MemoryNotFoundError(MemoryError):
+    """Raised when a store memory or target store is not found within scope."""
+
+    def __init__(
+        self,
+        message: str = "Store memory record not found.",
+        *,
+        code: str = "MEMORY_NOT_FOUND",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=404, details=details)
+
+
+class MemoryValidationError(MemoryError):
+    """Raised when memory input fields fail validation."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "MEMORY_VALIDATION_ERROR",
+        details: Any = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=422, details=details)

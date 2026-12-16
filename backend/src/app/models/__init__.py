@@ -19,6 +19,7 @@ from app.models.session import RefreshToken, UserSession
 from app.models.simulation import SimulatedClock, SimulatedEvent
 from app.models.sku import SKU
 from app.models.store import Store
+from app.models.store_memory import StoreMemory
 from app.models.task_desk import (
     CustomerComplaint,
     OperationalTask,
@@ -65,6 +66,7 @@ __all__ = [
     "SimulatedNotification",
     "StockMovement",
     "Store",
+    "StoreMemory",
     "Supplier",
     "TransferRequest",
     "User",

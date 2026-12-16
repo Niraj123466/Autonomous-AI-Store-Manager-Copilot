@@ -46,10 +46,10 @@ This matrix maps the current agreed scope to feature specifications, implementat
 | RAG-02 | Parse, chunk, embed and index documents in Weaviate | `008-rag` | **Deferred** (`ADR-046`; not implemented) |
 | RAG-03 | Organization/store/department access filtering | `008-rag` | **Deferred** (`ADR-046`; not implemented) |
 | RAG-04 | Source-grounded responses | `008-rag` | **Deferred** (`ADR-046`; not implemented) |
-| MEM-01 | Conversation memory | `009-memory` | **Basic Scope — Pending** (`ADR-046`; basic implementation only, not yet implemented) |
-| MEM-02 | Manager preference memory | `009-memory` | **Basic Scope — Pending** (`ADR-046`; basic implementation only, not yet implemented) |
-| MEM-03 | Store memory | `009-memory` | **Basic Scope — Pending** (`ADR-046`; basic implementation only, not yet implemented) |
-| MEM-04 | Configurable conversation/memory retention; separate audit retention | `009-memory` | **Basic Scope — Pending** (`ADR-046`; basic implementation only, not yet implemented) |
+| MEM-01 | Conversation memory | `009-memory` / `004-conversational-copilot` | Verified: `Conversation` + `ConversationMessage` kept separate from long-term memory (`test_copilot_memory_integration.py`) |
+| MEM-02 | Manager preference memory | `009-memory` | Verified: Reuses `User.preferences_json`, owner-only `/api/v1/memory/preferences` + Copilot injection (`test_memory_api_and_rbac.py`, `test_copilot_memory_integration.py`) |
+| MEM-03 | Store memory | `009-memory` | Verified: `StoreMemory` (`store_memories`), `/api/v1/memory/stores` CRUD + RBAC/isolation + deterministic retrieval (`test_memory_service.py`, `test_memory_api_and_rbac.py`, `test_copilot_memory_integration.py`) |
+| MEM-04 | Configurable conversation/memory retention; separate audit retention | `009-memory` | Verified: Reuses Feature 004 `copilot.conversation_retention_days`; store memories persist until updated/deleted; `AuditLog` persists independently (`test_memory_api_and_rbac.py`) |
 | VOI-01 | English push-to-talk STT → copilot → TTS | `010-voice` | **Deferred** (`ADR-046`; not implemented) |
 | DASH-01 | Monitoring, tasks, approvals and activity dashboard | `007-supervisor-dashboard` | Verified: `frontend/` React+TS dashboard (10 views), `GET /api/v1/stores` (`test_stores_list.py`), `npm test` (6/6 files, 11/11 tests), `npm run build` |
 | DASH-02 | Pause/resume autonomous operations | `007-supervisor-dashboard` / monitoring | Verified: `OverviewPage` & `TasksExecutionPage` pause/resume controls + `overview-and-pause.test.tsx`, `tasks-and-monitoring.test.tsx` |

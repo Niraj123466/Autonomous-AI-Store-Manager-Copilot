@@ -8,6 +8,7 @@ from app.api.v1.auth import router as auth_router
 from app.api.v1.copilot import router as copilot_router
 from app.api.v1.executions import router as executions_router
 from app.api.v1.mcp import router as mcp_router
+from app.api.v1.memory import router as memory_router
 from app.api.v1.monitoring import router as monitoring_router
 from app.api.v1.simulated.erp import router as sim_erp_router
 from app.api.v1.simulated.hr import router as sim_hr_router
@@ -31,6 +32,7 @@ api_router.include_router(sim_hr_router)
 api_router.include_router(sim_task_desk_router)
 api_router.include_router(sim_simulation_router)
 api_router.include_router(mcp_router)
+api_router.include_router(memory_router)
 api_router.include_router(copilot_router)
 api_router.include_router(monitoring_router)
 api_router.include_router(executions_router)
