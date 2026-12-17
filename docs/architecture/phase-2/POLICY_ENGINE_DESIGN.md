@@ -6,12 +6,26 @@
 
 ---
 
-## 1. Core Principles
+## 1. Core Principles & Reproducibility
 
-1. **Deterministic & Independently Testable**: `PolicyEngine.evaluate(request: PolicyEvaluationRequest) -> PolicyDecision` is a pure, deterministic function over DB-loaded policy rules, capability contract metadata, and validated runtime arguments. It makes **zero LLM calls**.
-2. **LLM Never Decides Authorization**: The LLM Planner may propose a capability and extract arguments, but it **never** sets `PolicyDecision`, `autonomy_tier`, `requires_h_approval`, `scope_mode`, or `store_id`.
-3. **Fail-Closed**: Missing policy context, invalid `PolicyRecord` JSONB, `tenant_context_mode = 'unconfigured'`, or capability `unavailable` always evaluates to `DENY`.
-4. **Preserve Legacy Semantics**: All existing `A`-type (`AUT-11`, `AUT-22`, `AUT-30`) and `H`-type (`AUT-12`, `AUT-13`) approval rules are preserved without weakening.
+1. **Pure, Deterministic & Reproducible**: `PolicyEngine.evaluate(request: PolicyEvaluationRequest) -> PolicyDecision` is a pure function over a fully pre-resolved `PolicyEvaluationRequest`. It makes **zero LLM calls, zero database queries, zero clock calls (`datetime.now()`), and zero external service calls**. Identical `PolicyEvaluationRequest` inputs always produce identical `PolicyDecision` outputs.
+2. **Pre-Resolution Boundary**: Before calling `PolicyEngine.evaluate(request)`, the caller (`CopilotService`, `HApprovalService`, or `WorkflowEngine`) invokes `PolicyContextBuilder` + `FinancialResolver` to snapshot simulated time, store timezone, pause fences, capability health, MCP `tenant_context_mode`, active `policy_definitions`, and authoritative financial values.
+3. **LLM Never Decides Authorization**: The LLM Planner may propose a capability and extract arguments, but it **never** sets `PolicyDecision`, `autonomy_tier`, `requires_h_approval`, `scope_mode`, or `store_id`.
+4. **Fail-Closed**: Missing policy context, invalid `PolicyRecord` / `policy_definitions` JSONB, `tenant_context_mode = 'unconfigured'`, unresolved mandatory financial values, or capability `unavailable` always evaluates to `DENY` (or `REQUIRE_APPROVAL` for unresolved non-capped financial reads/writes as specified).
+5. **Preserve Legacy Semantics**: All existing `A`-type (`AUT-11`, `AUT-22`, `AUT-30`) and `H`-type (`AUT-12`, `AUT-13`) approval rules are preserved without weakening.
+
+### 1.1 `PolicyEvaluationRequest` Contract
+Every call to `PolicyEngine.evaluate(request)` receives an immutable `PolicyEvaluationRequest` containing:
+- `actor`: `user_id`, `role`, `permissions`
+- `scope`: `organization_id`, `store_id`, `scope_mode`
+- `channel`: `'copilot' | 'autonomous_worker' | 'api'`
+- `capability`: `capability_definition_id`, `capability_version_id`, `capability_key`, `spec_hash`, `rw_classification`, `side_effect_class`, `risk_level`, `autonomy_eligibility`, `scope_support`, `idempotency_mode`, `verification_mode`, `required_permissions`
+- `health_snapshot`: `health_status`, `consecutive_failures`, `circuit_open_until`
+- `mcp_context_snapshot`: `tenant_context_mode` (nullable if non-MCP)
+- `environment_snapshot`: `evaluated_at_utc`, `simulated_store_time`, `store_timezone`, `is_monitoring_paused`, `is_autonomous_paused`
+- `financial_resolution`: `valuation_basis`, `resolved_amount`, `currency`, `authoritative_source`, `resolved_at`, `calculation_inputs`
+- `validated_arguments` + `canonical_arguments_hash` (`SHA-256`)
+- `resolved_policies`: ordered snapshots of active `policy_definitions` (`id`, `version_number`, `spec_hash`, `rules_json`)
 
 ---
 
@@ -56,27 +70,46 @@ flowchart TD
 
 ## 4. Evaluation Dimensions & Precedence
 
-### 4.1 Policy Precedence Order
-1. **Hard Platform Security Invariants** (cannot be overridden by any policy):
-   - Cross-org / cross-store isolation.
+### 4.1 Policy Precedence & `allow_store_relaxation` Rules
+1. **Non-Overridable Platform Invariants** (cannot be relaxed by any org or store policy):
+   - Cross-org / cross-store tenant isolation (`security_ctx`, composite FKs, RLS).
    - `mcp_servers.tenant_context_mode == 'unconfigured'` -> `DENY`.
    - `capability.rw_classification == 'write'` in Copilot read-only loop -> `DENY`.
    - `autonomy_eligibility == 'manual_only'` in autonomous worker -> `DENY`.
-   - Unverified external MCP writes (`verification_mode == 'operator_reconciliation'` and `idempotency_mode == 'non_idempotent'`) in autonomous worker -> minimum `REQUIRE_APPROVAL`.
-2. **Store-Level Policy** (`store_id = current_store_id`)
-3. **Organization-Level Policy** (`store_id IS NULL`)
+   - `non_idempotent` writes force `max_retries = 0`.
+   - Unverified external MCP writes cannot auto-execute without `H`-approval.
+   - `AUT-12` and `AUT-13` `H`-approval requirements cannot be weakened.
+   - `Manager` role cannot approve/enable org-wide capabilities or authorize `allow_store_relaxation`.
+2. **Organization-Level Policy** (`store_id IS NULL`)
+3. **Store-Level Policy** (`store_id = current_store_id`)
 4. **Capability Contract Defaults** (`capability_versions`)
 5. **Global Safe Default** (Fail-closed / `REQUIRE_APPROVAL` for writes)
 
-*Note*: Lower-level policies (Store) **may tighten** restrictions (e.g., lower dollar threshold for H-approval) but **cannot weaken** mandatory H-approval or RBAC restrictions set by Organization or Platform invariants unless explicitly flagged `allow_store_relaxation = true` by an Administrator.
+**Exact Scope of `allow_store_relaxation`**:
+- **What it CAN relax**: Only when an **Administrator** explicitly sets `allow_store_relaxation = True` (with org-defined `[min, max]` bounds) on an Organization `policy_definitions` row, a Store-level policy may adjust configurable operational parameters within those bounds (e.g., raising a store's `max_auto_replenish_qty` from 20 to 30 within an org ceiling of 50, or shifting store `allowed_hours_window` by 1 hour).
+- **What it CANNOT relax**: Any Platform Invariant, RBAC `required_permissions` / `allowed_roles`, `H`-approval requirements on `AUT-12`/`AUT-13` or `high`/`critical` risk writes, or org hard ceilings.
+- **Authorization & Audit**: Only an `Administrator` can enable `allow_store_relaxation = True` on an Org policy. Every applied store relaxation records `policy.store_relaxation.applied` in `audit_logs` and `policy_evaluation_logs` with `org_policy_id`, `store_policy_id`, `actor_user_id`, and `justification`.
 
-### 4.2 Dimensions Evaluated
+### 4.2 Authoritative Financial Resolution (Zero Trust in LLM Values)
+`FinancialResolver` resolves all monetary values from PostgreSQL **before** `PolicyEngine.evaluate(request)` runs—LLM-supplied `unit_price`, `total_amount`, or `estimated_cost` arguments are **never** trusted:
+
+| Operation / Domain | `valuation_basis` | Authoritative PostgreSQL Source | Fallback if Missing |
+|---|---|---|---|
+| **POS / Sales / Revenue** | `selling_price` | `skus.unit_price` (or `pos_transactions` / `sales_records` for historical reads) | Fail closed (`DENY`) |
+| **Procurement (`AUT-12`, PO/Requisition)** | `purchase_cost` / `supplier_quotation` | Most recent non-cancelled `purchase_orders.unit_cost` for `(store_id, sku_id, supplier_id)` (or future supplier quotation table). **Never assumes `skus.unit_price` selling price equals purchase cost.** | `valuation_basis = 'unresolved'` -> forces `REQUIRE_APPROVAL` |
+| **Inter-Warehouse Transfer (`AUT-13`)** | `purchase_cost` (or `selling_price` if policy-tagged) | Authoritative `purchase_orders.unit_cost` (or `skus.unit_price` only when policy explicitly specifies retail valuation) | Forces `REQUIRE_APPROVAL` |
+| **Pricing / Markdowns** | `selling_price` | `(skus.unit_price - proposed_new_price) * affected_on_hand_qty` | Fail closed (`DENY`) |
+| **External MCP Financial Writes** | `external_authoritative` / `unresolved` | Verified local SKU/PO lookup if SKU-bound; otherwise `unresolved` | Forces `REQUIRE_APPROVAL` |
+
+Every evaluation records `resolved_amount`, `currency`, `valuation_basis`, `authoritative_source` (table + record ID), `resolved_at`, and `calculation_inputs` in `policy_evaluation_logs.financial_evidence_json`.
+
+### 4.3 Dimensions Evaluated
 - **User Role & Permissions**: `Administrator`, `Manager`, or `system_worker` checked against `capability_versions.required_permissions` (fixing the unenforced `allowed_roles` gap).
-- **Organization & Store Scope**: `scope_support` (`store_required`, `org_or_store`, `org_only`) validated against `AuthenticatedContext` / claimed job.
-- **Financial Thresholds**: Evaluates `estimated_cost = quantity * unit_price` (or `total_amount`) against `max_auto_approve_amount` and `hard_max_amount`.
+- **Organization & Store Scope**: `scope_support` (`store_required`, `org_or_store`, `org_only`) validated against `scope_mode` and `store_id`.
+- **Financial Thresholds**: Evaluates `financial_resolution.resolved_amount` against `max_auto_approve_amount` and `hard_max_amount`.
 - **Inventory & Procurement Limits**: Evaluates `quantity` against `max_transfer_qty`, `max_order_qty`, `max_adjustment_qty`.
 - **Department-Specific Rules**: E.g., `finance_profitability` and `pricing_promotions` may require `Administrator` role or `H`-approval above defined margin-impact thresholds.
-- **Working Hours & Operational Restrictions**: Evaluates `simulated_clock_service.get_current_time(db, store_id)` (converted to `store.timezone`) against `allowed_hours_window` (e.g., no automated floor-task escalations between 22:00 and 06:00). Also enforces `MonitoringState` / `AutonomousExecutionState` pause fences.
+- **Working Hours & Operational Restrictions**: Evaluates pre-resolved `environment_snapshot.simulated_store_time` (in `store_timezone`) against `allowed_hours_window`, plus `is_monitoring_paused` / `is_autonomous_paused`.
 - **Capability Health & Verification**: `unavailable` / `circuit_open` -> `DENY`. `degraded` -> `ALLOW_WITH_CONSTRAINTS` (`allow_retries=False`, `require_verification=True`).
 
 ---

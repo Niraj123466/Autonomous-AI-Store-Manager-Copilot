@@ -55,13 +55,15 @@ flowchart TB
 
 **Core Principle**: MCP discovery **never** implies trust or executability. Every capability passes through five strictly separated states:
 
-| State | Meaning | Executable? | Visible to Planner? |
+| State | Backing DB State | Executable? | Visible to Planner? |
 |---|---|---|---|
-| **1. Discovered** | Raw metadata fetched (e.g., MCP `tools/list` response). Untrusted description and unvalidated schema. | **No** | **No** |
-| **2. Registered** | Persisted in `capability_definitions` / `mcp_tools` with canonical `capability_key`, source, and `organization_id`/`store_id` ownership. | **No** | **No** |
-| **3. Validated** | Passed `MCPSchemaValidator` / `CapabilitySchemaValidator` (valid JSON Schema, size <= 64 KiB, depth <= 16, valid `spec_hash`, valid `scope_support`, SSRF-safe server). | **No** | **No** (Admin governance UI only) |
-| **4. Authorized** | Administrator explicitly approved governance settings (`rw_classification`, `risk_level`, `required_permissions`, `autonomy_eligibility`, `tenant_context_mode != 'unconfigured'`), or capability is a verified `system_seed` built-in. | **No** (unless enabled) | **No** |
-| **5. Enabled** | `is_enabled = True`, `version_status = 'published'`, and `capability_health.status IN ('healthy', 'degraded')`. | **Yes** (subject to runtime Policy Engine) | **Yes** (filtered by caller RBAC & scope) |
+| **1. Discovered** | Ephemeral MCP `tools/list` or manifest payload (pre-insert) | **No** | **No** |
+| **2. Registered** | `lifecycle_status = 'registered'`, `version_status = 'draft'`, `is_enabled = False` | **No** | **No** |
+| **3. Validated** | `lifecycle_status = 'validated'`, schema/SSRF checks passed, `is_enabled = False` | **No** | **No** (Admin governance UI only) |
+| **4. Authorized** | `lifecycle_status = 'authorized'`, `version_status = 'published'`, `approved_by_user_id` set, `is_enabled = False` | **No** | **No** |
+| **5. Enabled** | `lifecycle_status = 'enabled'`, `is_enabled = True`, `active_version_id` published, `health_status IN ('healthy', 'degraded')` | **Yes** (Policy-gated) | **Yes** (RBAC & scope filtered) |
+
+*Note*: Version publication (`version_status = 'published'`) freezes the contract snapshot and is **never** conflated with capability authorization (`lifecycle_status = 'authorized'`) or activation (`is_enabled = True`). Post-enabled states (`disabled`, `deprecated`, `retired`) remove the capability from the Planner catalog while preserving pinned in-flight `workflow_execution_steps`.
 
 ### Capability Registration Lifecycle
 
@@ -86,7 +88,7 @@ flowchart LR
 ### 4.2 Discovering & Normalizing MCP Capabilities (`mcp`)
 - `MCPServerService.discover_tools` fetches `tools/list` (bounded: <= 20 pages, <= 500 tools).
 - `CapabilityNormalizer` maps each `MCPTool` into a `UniversalCapabilityContract`:
-  - **Canonical Key**: `mcp.<server_slug>.<tool_name>` (where `server_slug` is derived from `mcp_servers.config_key` or normalized `name` + short UUID suffix if needed). This permanently eliminates the `mcp.{tool.name}` overwrite bug.
+  - **Stable MCP Server Identity & Canonical Key**: `mcp.<server_slug>.<tool_name>`, where `server_slug` is an immutable slug assigned when `mcp_servers` is created (derived from `config_key` or normalized `name` + `-{server_id[:8]}`). Renaming `mcp_servers.name` never mutates `server_slug` or breaks `capability_key` references.
   - **Default-Deny Defaults**: `rw_classification = 'write'`, `risk_level = 'high'`, `autonomy_eligibility = 'h_approval_required'`, `is_enabled = False`, `approval_status = 'pending_approval'`.
   - **Untrusted Description**: Stored raw in DB for audit; wrapped in `<untrusted_data source="mcp_desc">` whenever exposed to the LLM Planner.
 
@@ -95,9 +97,12 @@ flowchart LR
 - Computes canonical `schema_hash` and `spec_hash` (SHA-256).
 - Rejects capabilities that declare `scope_support = 'org_only'` while targeting store-only operational tables, or MCP capabilities whose server has `tenant_context_mode = 'unconfigured'`.
 
-### 4.4 Duplicate & Conflict Detection
-- `capability_definitions` enforces uniqueness on `(organization_id, COALESCE(store_id, zero_uuid), capability_key)` where `lifecycle_status != 'retired'`.
-- If a registration attempts to claim an existing `capability_key` from a different `capability_source` or `mcp_server_id`, the Registry raises `CapabilityConflictError` and records a `capability.conflict_detected` audit event.
+### 4.4 Scope Coexistence, Duplicate & Conflict Detection
+- **Coexistence Model**:
+  1. **Platform-Global Built-Ins** (`organization_id IS NULL, store_id IS NULL`): Globally unique `capability_key` (e.g., `internal.*`, `analytics.*`, `platform.*`). Tenants cannot register `organization_id IS NULL` rows or shadow built-in keys.
+  2. **Organization-Wide Capabilities** (`organization_id = org, store_id IS NULL`): Unique within `(organization_id, store_id IS NULL, capability_key)`.
+  3. **Store-Scoped Capabilities** (`organization_id = org, store_id = store`): Unique within `(organization_id, store_id, capability_key)`.
+- **Conflict Handling**: `capability_definitions` enforces uniqueness on `(COALESCE(organization_id, zero_uuid), COALESCE(store_id, zero_uuid), capability_key)` where `lifecycle_status != 'retired'`. Any attempt to claim a built-in key at tenant scope or register a duplicate key within the same scope raises `CapabilityConflictError` and records `capability.conflict_detected` in `audit_logs`.
 
 ### 4.5 Health & Availability Tracking
 - `capability_health` tracks mutable runtime health separately from immutable `capability_versions`:

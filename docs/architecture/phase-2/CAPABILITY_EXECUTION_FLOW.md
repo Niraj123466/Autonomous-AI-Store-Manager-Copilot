@@ -57,10 +57,10 @@ sequenceDiagram
    - For `read_only` capabilities: Planner may invoke `execute_read_tool` up to 3 rounds inside `_run_read_only_tool_loop`.
    - For `analytics` capabilities: Planner drafts SQL -> `sqlglot` AST validator -> `app_runtime` issues 30s single-use CSPRNG hash-only ticket -> `analytics_readonly` dedicated pool claims ticket and executes `WITH (security_invoker = true)` query.
    - For `write` capabilities / multi-step plans: Planner emits structured `ActionProposalDraft` or `WorkflowPlanDraft` without executing any side effects.
-6. **Policy Engine Evaluates Each Capability**: `PolicyEngine.evaluate(...)` deterministically checks RBAC, tenant/store scope, operational hours, pause fences, financial/qty thresholds, health, and verification requirements.
+6. **Policy Engine Evaluates Each Capability**: Before invoking `PolicyEngine.evaluate(request)`, the backend runs `PolicyContextBuilder` + `FinancialResolver` to snapshot simulated time, store timezone, pause fences, capability health, MCP `tenant_context_mode`, and authoritative financial values (never trusting LLM-supplied prices/costs). `PolicyEngine.evaluate(request)` then deterministically evaluates the pre-resolved `PolicyEvaluationRequest` with zero LLM or DB calls.
 7. **Denied or Approval-Required Operations Handled**:
    - `DENY` -> Immediate rejection, `policy_evaluation_logs` + `audit_logs` recorded.
-   - `REQUIRE_APPROVAL` -> `HApprovalRequest` created (`pending`); `ActionProposal` (`awaiting_h_approval`) or `WorkflowExecutionStep` (`awaiting_approval`) pauses until formal approval.
+   - `REQUIRE_APPROVAL` -> `HApprovalRequest` created (`pending`) and cryptographically bound to `(capability_definition_id, capability_version_id, canonical_arguments_hash, organization_id, store_id, requested_by_user_id, policy_evaluation_id)`; `ActionProposal` (`awaiting_h_approval`) or `WorkflowExecutionStep` (`awaiting_approval`) pauses until formal approval. If any bound value changes before execution, the old approval is **invalidated** (`h_approval.invalidated`) and cannot be reused.
    - `ALLOW_WITH_CONSTRAINTS` -> Interactive chat confirmation (`pending_confirmation`) or constrained autonomous execution (`max_quantity_cap`, `require_db_read_back`).
 8. **Authorized Operations Execute Through Controlled Execution Engine**:
    - Dispatches by `capability_source`:
@@ -106,10 +106,11 @@ stateDiagram-v2
     pending_confirmation --> expired: TTL Elapsed
 
     awaiting_h_approval --> h_approved: HApprovalService.approve_and_execute()
+    awaiting_h_approval --> invalidated: Bound Value Mutated (Version/Args/Policy)
     awaiting_h_approval --> rejected: HApprovalService.reject_approval()
     awaiting_h_approval --> expired: H-Approval TTL Elapsed
 
-    h_approved --> executing: Re-evaluate PolicyEngine + Atomic Claim
+    h_approved --> executing: Verify Binding + Re-evaluate PolicyEngine + Atomic Claim
     executing --> verifying: Capability Executed
     verifying --> completed: Verification Passed
     executing --> reconciliation_required: Indeterminate Outcome / Lease Expired

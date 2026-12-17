@@ -34,11 +34,14 @@ Phase 2 strictly inherits and enforces all Phase 1 security foundations:
 - **Conflict Rejection**: If an LLM or caller passes a `store_id` argument differing from the authorized store context, `PolicyEngine` / `CapabilityExecutor` rejects it (`DENY` + `mcp.context_conflict`), never silently overwriting it.
 - **Platform Global Templates**: Global built-in capabilities (`organization_id IS NULL`) are read-only to tenants via RLS; org/store overrides cannot escalate permissions beyond the global contract.
 
-### 2.4 Capability Permission Escalation
+### 2.4 Capability Permission Escalation & `allow_store_relaxation`
 - **RBAC Enforcement**: `Manager` cannot approve, enable, or modify org-wide capabilities or `capability_versions` (`Administrator` only).
-- **Lower-Scope Tightening Only**: Store-level policies (`store_id IS NOT NULL`) can **lower** financial/quantity auto-approval thresholds or restrict hours, but **cannot** disable `H`-approval or widen `required_permissions` beyond organization/platform invariants.
+- **Non-Overridable Invariants**: No organization or store policy can relax tenant isolation, `unconfigured` MCP blocking, `AUT-12`/`AUT-13` `H`-approval, or `high`/`critical` risk `H`-approval.
+- **Bounded Store Relaxation**: Store-level policies (`store_id IS NOT NULL`) may relax operational parameters only when an `Administrator` explicitly enables `allow_store_relaxation = True` with `[min, max]` bounds on the parent Org policy; every applied relaxation is audited (`policy.store_relaxation.applied`).
 
-### 2.5 Policy Tampering
+### 2.5 Approval Binding & Policy Tampering
+- **Cryptographic Approval Binding**: Every `HApprovalRequest` is bound to `(capability_definition_id, capability_version_id, canonical_arguments_hash, organization_id, store_id, requested_by_user_id, policy_evaluation_id)`. Before execution, `HApprovalService` verifies all bound fields match and re-runs `PolicyEngine.evaluate()`. If any bound value changed, the approval is invalidated (`h_approval.invalidated`) and cannot be reused.
+- **Authoritative Financial Resolution**: `FinancialResolver` resolves selling price (`skus.unit_price`), purchase cost (`purchase_orders.unit_cost` / supplier quotation), and markdown deltas directly from PostgreSQL—never trusting LLM-supplied prices or costs.
 - **Immutable Published Contracts**: `capability_versions` (`version_status = 'published'`) and `policy_evaluation_logs` are protected by `BEFORE UPDATE OR DELETE` PostgreSQL triggers and `REVOKE DELETE` from `app_runtime`.
 - **`spec_hash` Verification**: Before executing any `capability_versions` or `policy_definitions` row, the engine verifies `SHA-256(canonical_json)` matches `spec_hash`, raising `SecurityIntegrityError` + `security.integrity_violation` audit event on mismatch.
 

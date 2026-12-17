@@ -37,11 +37,12 @@ Every capability—whether backed by internal Python adapters, external MCP serv
 
 | # | Field / Dimension | Type / Format | Description & Constraints |
 |---|---|---|---|
-| **1** | `capability_key` | `VARCHAR(160)` | Globally unique canonical identifier. Format: `<source>.<namespace>.<operation>` (e.g., `internal.wms.replenish_shelf`, `mcp.<server_slug>.<tool_name>`, `analytics.query.execute`, `platform.h_approval.request`). Prevents cross-server collisions. |
+| **1** | `capability_key` | `VARCHAR(160)` | Scope-unique canonical identifier. Format: `<source>.<namespace>.<operation>` (e.g., `internal.wms.replenish_shelf`, `mcp.<server_slug>.<tool_name>`, `analytics.query.execute`, `platform.h_approval.request`). Globally unique for `organization_id IS NULL` platform built-ins; unique per `(organization_id, store_id)` scope for tenant/MCP capabilities. `server_slug` is immutable on `mcp_servers`. |
 | **2** | `name` & `description` | `VARCHAR(160)` + `TEXT` | Human-readable display name and operational description. Untrusted external descriptions (e.g., MCP) are stored raw for audit and wrapped in `<untrusted_data>` before LLM exposure. |
 | **3** | `department` & `category` | `VARCHAR(64)` + `VARCHAR(64)` | `department` constrained to the 12 canonical slugs; `category` provides finer grouping (e.g., `replenishment`, `pos_analytics`, `ticketing`, `notification`). |
 | **4** | `capability_source` | `VARCHAR(24)` | Enum: `internal` (Python domain adapters), `mcp` (external MCP server tools), `analytics` (NL-to-SQL / curated views), `platform` (approvals, notifications, artifacts, workflow controls). |
-| **5** | `version_number` & `lifecycle_status` | `INTEGER` + `VARCHAR(24)` | Monotonic integer version (`>= 1`). Lifecycle status: `draft`, `registered`, `validated`, `enabled`, `disabled`, `deprecated`, `retired`. Published versions are immutable. |
+| **5** | `version_number` & `version_status` | `INTEGER` + `VARCHAR(24)` | Monotonic integer version (`>= 1`). Strictly `'draft'` or `'published'` (immutable once `'published'`). Version publication freezes the contract; it does **not** authorize or enable execution. |
+| **5b** | `lifecycle_status` & `is_enabled` | `VARCHAR(24)` + `BOOLEAN` | Definition-level governance/lifecycle state on `capability_definitions`: `'registered' \| 'validated' \| 'authorized' \| 'enabled' \| 'disabled' \| 'deprecated' \| 'retired'`. `is_enabled` is `True` **only** when `lifecycle_status = 'enabled'`. |
 | **6** | `input_schema_json` | `JSONB` | JSON Schema (Draft 2020-12 or Draft-07), max 64 KiB, max nesting depth 16. Accompanied by `schema_hash` (SHA-256). |
 | **7** | `output_schema_json` | `JSONB` (nullable) | JSON Schema describing expected structured output, max 64 KiB, max depth 16. Used for downstream workflow step mapping and verification. |
 | **8** | `required_permissions` | `JSONB` / `TEXT[]` | Required RBAC roles (`Administrator`, `Manager`, `system_worker`) and fine-grained permission scopes (e.g., `["inventory:write", "wms:replenish"]`). |
@@ -78,25 +79,28 @@ Carrying forward Phase 1's strict boundary rule (**never store tenant ownership,
 
 ## 4. Capability Versioning & Lifecycle Management
 
-### 4.1 Version Immutability
-Mirroring Phase 1's `activity_versions` design:
-- `capability_versions.version_status` is strictly `'draft'` or `'published'`.
-- Once `'published'`, a `capability_versions` row is **permanently immutable** (enforced by a PostgreSQL `BEFORE UPDATE OR DELETE` trigger and `REVOKE DELETE FROM app_runtime`).
-- Every published version stores `spec_hash = SHA-256(canonical_json(contract))`.
+### 4.1 Version Publication vs. Definition Lifecycle & Authorization
+Phase 2 strictly separates three distinct concerns:
+1. **Version Publication (`capability_versions.version_status`)**: `'draft' -> 'published'`. Publishing freezes `input_schema_json`, `output_schema_json`, and `spec_hash` (protected by `BEFORE UPDATE OR DELETE` trigger + `REVOKE DELETE FROM app_runtime`). **Publishing a version does NOT authorize or enable it for execution.**
+2. **Definition Lifecycle (`capability_definitions.lifecycle_status`)**:
+   - `'registered'` -> `'validated'` -> `'authorized'` -> `'enabled'` <-> `'disabled'` -> `'deprecated'` -> `'retired'`.
+   - Transitioning `'validated' -> 'authorized'` requires explicit Administrator governance approval (`approved_by_user_id`, `approved_at`) or verified `system_seed` status.
+   - Transitioning `'authorized' -> 'enabled'` sets `is_enabled = True` and requires `active_version_id` to reference a `'published'` version belonging to the same `capability_definition_id`.
+3. **In-Flight Pinning**: `workflow_execution_steps` and `action_proposals` pin `capability_version_id` and `spec_hash` at creation time.
 
 ### 4.2 Registration, Update, Deprecation, and Retirement Without Breaking In-Flight Workflows
 
 ```mermaid
 stateDiagram-v2
-    [*] --> registered: Built-in sync or MCP discovery
+    [*] --> registered: Built-in sync or MCP discovery (v1 draft)
     registered --> validated: Schema & metadata validation passes
-    validated --> authorized: Admin approval / built-in trust
-    authorized --> enabled: Activated for org/store
-    enabled --> disabled: Admin pauses capability
+    validated --> authorized: Admin governance approval (v1 published)
+    authorized --> enabled: Explicit activation (is_enabled=True)
+    enabled --> disabled: Admin pauses capability (is_enabled=False)
     disabled --> enabled: Re-activated
-    enabled --> deprecated: New version published or replacement set
+    enabled --> deprecated: Marked deprecated (sunset_at set)
     disabled --> deprecated: Marked deprecated
-    deprecated --> retired: Sunset date reached & 0 active workflows
+    deprecated --> retired: Sunset reached & 0 active workflows
     retired --> [*]
 ```
 

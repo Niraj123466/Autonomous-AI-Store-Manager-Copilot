@@ -27,8 +27,10 @@ To avoid duplicating `mcp_tools` or `policy_records`, Phase 2 proposes **5 focus
 5. **`policy_evaluation_logs`**: Append-only deterministic evaluation trace (`outcome`, `matched_rules_json`, `constraints_json`, `reason_code`) linked to `workflow_execution_steps` / `action_proposals`.
 
 *Extensions to existing/Phase 1 tables*:
-- `workflow_execution_steps`: Add nullable `capability_version_id` (`UUID`, FK `capability_versions.id ON DELETE RESTRICT`).
+- `mcp_servers`: Add immutable `server_slug` (`VARCHAR(64)`, NOT NULL, unique per `(organization_id, store_id)` where `deleted_at IS NULL`) so `capability_key` (`mcp.<server_slug>.<tool_name>`) remains stable if `name` is renamed.
+- `workflow_execution_steps`: Add nullable `capability_version_id` (`UUID`, FK `capability_versions.id ON DELETE RESTRICT`) and `policy_evaluation_id` (`UUID`, FK `policy_evaluation_logs.id ON DELETE SET NULL`), with tenant-consistent composite FKs.
 - `action_proposals`: Add nullable `capability_version_id` (`UUID`, FK `capability_versions.id ON DELETE RESTRICT`) and `policy_evaluation_id` (`UUID`, FK `policy_evaluation_logs.id ON DELETE SET NULL`).
+- `h_approval_requests`: Add nullable `capability_definition_id` (`UUID`), `capability_version_id` (`UUID`), `canonical_arguments_hash` (`VARCHAR(64)`), and `policy_evaluation_id` (`UUID`) to bind every approval cryptographically to exact capability, version, arguments, actor, tenant, and policy evaluation.
 
 ---
 
@@ -77,8 +79,10 @@ erDiagram
   - `active_version_id` (`UUID`, NULLABLE, FK `capability_versions.id ON DELETE SET NULL`)
   - `deprecated_at` (`TIMESTAMPTZ`, NULLABLE), `sunset_at` (`TIMESTAMPTZ`, NULLABLE), `replacement_capability_key` (`VARCHAR(160)`, NULLABLE)
   - `created_at`, `updated_at` (`TIMESTAMPTZ`, NOT NULL)
-- **Unique Constraints & Indexes**:
-  - `uq_cap_defs_scope_key`: Unique on `(COALESCE(organization_id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(store_id, '00000000-0000-0000-0000-000000000000'::uuid), capability_key)` where `lifecycle_status != 'retired'`
+- **Unique Constraints & Composite Integrity Indexes**:
+  - `uq_cap_defs_scope_key`: Unique on `(COALESCE(organization_id, '00000000-0000-0000-0000-000000000000'::uuid), COALESCE(store_id, '00000000-0000-0000-0000-000000000000'::uuid), capability_key)` where `lifecycle_status != 'retired'`.
+  - `uq_cap_defs_id_org_store`: `UNIQUE NULLS NOT DISTINCT (id, organization_id, store_id)` (PostgreSQL 15+) — target for child `capability_versions` and `capability_health` composite FKs so children **cannot** cross tenant boundaries.
+  - `fk_cap_defs_active_version_same_def`: Composite FK `(id, active_version_id) -> capability_versions(capability_definition_id, id) DEFERRABLE INITIALLY DEFERRED` — guarantees `active_version_id` **must** belong to this exact `capability_definition_id`.
   - `ix_cap_defs_planner_lookup`: `(organization_id, store_id, is_enabled, department, capability_source)`
 - **RLS Requirements**: `ENABLE` + `FORCE ROW LEVEL SECURITY`. `SELECT` allows `organization_id IS NULL` (global built-ins) OR `organization_id = security_ctx.current_org_id()` (with `store_id IS NULL OR store_id = security_ctx.current_store_id()`). `INSERT/UPDATE/DELETE` restricted to matching `organization_id` (and non-NULL `organization_id`, preventing tenants from mutating global built-ins).
 
@@ -106,8 +110,10 @@ erDiagram
   - `schema_hash` (`VARCHAR(64)`, NOT NULL), `spec_hash` (`VARCHAR(64)`, NOT NULL)
   - `approved_by_user_id` (`UUID`, NULLABLE, FK `users.id ON DELETE SET NULL`), `approved_at` (`TIMESTAMPTZ`, NULLABLE)
   - `created_at` (`TIMESTAMPTZ`, NOT NULL)
-- **Unique Constraints & Triggers**:
+- **Unique Constraints, Composite FKs & Triggers**:
   - `uq_cap_versions_def_num`: `UNIQUE (capability_definition_id, version_number)`
+  - `uq_cap_versions_def_id`: `UNIQUE (capability_definition_id, id)` (target for `capability_definitions.fk_cap_defs_active_version_same_def`).
+  - `fk_cap_versions_parent_scope`: Composite FK `(capability_definition_id, organization_id, store_id) -> capability_definitions(id, organization_id, store_id) ON DELETE RESTRICT` (with `NULLS NOT DISTINCT` target) — enforces that every version **must** share the exact ownership scope of its parent definition.
   - `BEFORE UPDATE OR DELETE` trigger blocking any mutation when `OLD.version_status = 'published'`, plus `REVOKE DELETE ON capability_versions FROM app_runtime`.
 - **RLS Requirements**: `FORCE ROW LEVEL SECURITY` matching `capability_definitions`.
 
@@ -115,7 +121,9 @@ erDiagram
 - **Purpose**: Mutable operational health & circuit-breaker state per `capability_definition_id` (and optional `store_id`).
 - **Primary Key**: `id` (`UUID`)
 - **Important Columns**: `capability_definition_id` (`UUID`, NOT NULL, FK `capability_definitions.id ON DELETE CASCADE`), `organization_id` (`UUID`, NULLABLE), `store_id` (`UUID`, NULLABLE), `health_status` (`VARCHAR(24)`, NOT NULL, default `'healthy'` — CHECK `IN ('healthy', 'degraded', 'unavailable', 'circuit_open')`), `consecutive_failures` (`INTEGER`, NOT NULL, default `0`), `circuit_open_until` (`TIMESTAMPTZ`, NULLABLE), `last_checked_at` (`TIMESTAMPTZ`, NULLABLE), `last_success_at` (`TIMESTAMPTZ`, NULLABLE), `last_error_code` (`VARCHAR(64)`, NULLABLE).
-- **Unique Constraints**: `uq_cap_health_def_scope` on `(capability_definition_id, COALESCE(organization_id, zero_uuid), COALESCE(store_id, zero_uuid))`.
+- **Unique Constraints & Tenant Integrity**:
+  - `uq_cap_health_def_scope` on `(capability_definition_id, COALESCE(organization_id, zero_uuid), COALESCE(store_id, zero_uuid))`.
+  - Composite FK `(organization_id, store_id) -> stores(organization_id, id) ON DELETE RESTRICT` when `store_id IS NOT NULL`, plus `BEFORE INSERT OR UPDATE` check/FK ensuring if parent `capability_definitions.organization_id IS NOT NULL`, `capability_health.organization_id` **must** equal parent's `organization_id` (and `store_id` if parent is store-bound), preventing cross-tenant health records.
 - **RLS Requirements**: `FORCE ROW LEVEL SECURITY`.
 
 ### 3.4 `policy_definitions`
@@ -143,10 +151,12 @@ erDiagram
   - `actor_user_id` (`UUID`, NULLABLE), `actor_role` (`VARCHAR(32)`, NOT NULL), `channel` (`VARCHAR(24)`, NOT NULL — `'copilot' | 'autonomous_worker' | 'api'`)
   - `outcome` (`VARCHAR(32)`, NOT NULL) — CHECK `IN ('ALLOW', 'DENY', 'REQUIRE_APPROVAL', 'ALLOW_WITH_CONSTRAINTS')`
   - `reason_code` (`VARCHAR(64)`, NOT NULL)
+  - `canonical_arguments_hash` (`VARCHAR(64)`, NOT NULL)
+  - `financial_evidence_json` (`JSONB`, NOT NULL, default `'{}'`) — stores `resolved_amount`, `currency`, `valuation_basis`, `authoritative_source`, `resolved_at`, `calculation_inputs`
   - `matched_policy_ids_json` (`JSONB`, NOT NULL, default `'[]'`)
   - `constraints_json` (`JSONB`, NOT NULL, default `'{}'`)
   - `evaluated_at` (`TIMESTAMPTZ`, NOT NULL, `server_default=now()`)
-- **Immutability**: `BEFORE UPDATE OR DELETE` trigger + `REVOKE UPDATE, DELETE, TRUNCATE FROM app_runtime` (matching `audit_logs`).
+- **Tenant Integrity & Immutability**: Composite FK `(organization_id, store_id) -> stores(organization_id, id) ON DELETE RESTRICT` when `store_id IS NOT NULL`; `BEFORE UPDATE OR DELETE` trigger + `REVOKE UPDATE, DELETE, TRUNCATE FROM app_runtime` (matching `audit_logs`).
 - **RLS Requirements**: `FORCE ROW LEVEL SECURITY` (`SELECT` & `INSERT` only).
 
 ---
