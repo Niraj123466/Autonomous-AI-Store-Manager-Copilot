@@ -4,7 +4,7 @@ Local demo & supervisor platform for an AI-assisted retail store operations mana
 
 ---
 
-## Feature Scope
+## Implemented Features
 
 | Feature | Status | Notes |
 |---|---|---|
@@ -14,11 +14,40 @@ Local demo & supervisor platform for an AI-assisted retail store operations mana
 | **004 — Conversational Copilot** | Implemented | 5-intent LangGraph workflow, `GeminiLLMProvider` (`gemini-3.5-flash-lite`) & `MockLLMProvider`, `ActionProposal` & `HApprovalRequest` |
 | **005 — Proactive Monitoring** | Implemented | `MON-01` (sales), `MON-05` (stock), `MON-07` (deliveries), `MON-09` (staffing), `MON-10` (prioritization) |
 | **006 — Autonomous Execution** | Implemented | `AUT-11`, `AUT-12` (H), `AUT-13` (H), `AUT-22`, `AUT-30`, PostgreSQL-backed worker, pause/resume |
-| **007 — Supervisor Dashboard** | Implemented | React SPA (Overview, Copilot, Approvals, Tasks & Execution, Monitoring, Audit Logs, MCP Governance, User Management, Documents placeholder) |
-| **008 — RAG & Document Knowledge** | **Deferred** | `/documents` renders a "Coming Soon" placeholder (no Weaviate) |
-| **009 — Manager & Store Memory** | **Basic Scope** | Owner-only personal preferences + store-scoped operational memory APIs & Copilot retrieval (no vector search/TTL; no dedicated UI CRUD page) |
-| **010 — Voice Interaction** | **Deferred** | Not implemented |
-| **011 — Production Deployment** | **Local Demo Only** | No Kubernetes deployment; local PostgreSQL + Vite + Uvicorn setup below |
+| **007 — Supervisor Dashboard** | Implemented | React SPA (Store Overview, AI Copilot, Approvals, Tasks & Execution, Monitoring, Audit Logs, MCP Governance, User Management) |
+| **009 — Manager & Store Memory** | Implemented | Owner-only personal preferences + store-scoped operational memory APIs (`/api/v1/memory/*`) & Copilot retrieval |
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+  User["Manager / Administrator"] --> UI["React + Vite Dashboard (:5173)"]
+  UI -->|"REST /api/v1/*"| API["FastAPI Backend (:8000)"]
+  API --> Auth["Auth & RBAC (JWT + Refresh Rotation)"]
+  API --> Copilot["CopilotService & LangGraph"]
+  Copilot --> LLM["GeminiLLMProvider / MockLLMProvider"]
+  Copilot --> Mem["MemoryService (Preferences + StoreMemory)"]
+  Copilot --> MCP["MCPToolService (Streamable HTTP + SSRF/Fernet)"]
+  Copilot --> Exec["CopilotToolExecutor & HApprovalService"]
+  API --> Mon["MonitoringService (MON-01, 05, 07, 09, 10)"]
+  API --> Auto["AutonomousExecutionService & Worker CLI"]
+  Exec --> Sim["Simulated Adapters (POS, ERP, WMS, HR, Task Desk)"]
+  Mon --> Sim
+  Auto --> Sim
+  Auth --> DB[("PostgreSQL 16 (app_runtime)")]
+  Copilot --> DB
+  Mon --> DB
+  Auto --> DB
+  Sim --> DB
+  DB --> Audit["Append-Only audit_logs"]
+```
+
+- **Presentation Layer (`frontend/`)**: React 19 + TypeScript + Vite SPA proxying `/api`, `/health`, and `/ready` to FastAPI.
+- **API & Security Layer (`backend/src/app/api/`, `core/`)**: Enforces Argon2id password hashing, JWT + refresh-token rotation, `Administrator` vs `Manager` RBAC, and strict organization/store isolation.
+- **AI & Orchestration Layer (`copilot_*.py`)**: 5-intent LangGraph workflow (`information_retrieval`, `analysis`, `planning`, `action`, `out_of_domain`) with structural read/write tool separation, prompt-injection boundaries (`<untrusted_data>`), and `GeminiLLMProvider` (`gemini-3.5-flash-lite`) / `MockLLMProvider`.
+- **Execution, Approval & Persistence (`monitoring_*.py`, `autonomous_*.py`, `h_approval_service.py`)**: `[A]`-type actions execute within policy after confirmation; `[H]`-type actions (`AUT-12`, `AUT-13`) require formal approval on `/approvals` before mutating simulated ERP/WMS state; all operations write to append-only `audit_logs` under the least-privilege `app_runtime` PostgreSQL role.
 
 ---
 
