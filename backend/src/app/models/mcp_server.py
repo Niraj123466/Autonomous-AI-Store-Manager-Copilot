@@ -1,5 +1,6 @@
 """MCPServer ORM model for registered external MCP servers."""
 
+import re
 import uuid
 from datetime import datetime
 from typing import Any
@@ -23,6 +24,16 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
+
+
+def _default_server_slug(context: Any) -> str:
+    """Generate a stable default server_slug when not explicitly supplied."""
+    params = context.get_current_parameters() if context is not None else {}
+    raw_base = str(params.get("config_key") or params.get("name") or "mcp_server")
+    cleaned = re.sub(r"[^a-z0-9]+", "_", raw_base.lower()).strip("_") or "mcp_server"
+    row_id = params.get("id") or uuid.uuid4()
+    suffix = str(row_id).replace("-", "")[:8]
+    return f"{cleaned[:55]}-{suffix}"
 
 
 class MCPServer(Base):
@@ -53,6 +64,11 @@ class MCPServer(Base):
         CheckConstraint(
             "health_status IN ('pending', 'healthy', 'degraded', 'unreachable')",
             name="ck_mcp_servers_health_status",
+        ),
+        CheckConstraint(
+            "tenant_context_mode IN "
+            "('unconfigured', 'header_bound', 'token_bound', 'single_tenant')",
+            name="ck_mcp_servers_tenant_context_mode",
         ),
         ForeignKeyConstraint(
             ["organization_id", "store_id"],
@@ -91,6 +107,12 @@ class MCPServer(Base):
     )
     store_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
+    server_slug: Mapped[str] = mapped_column(
+        String(64), nullable=False, default=_default_server_slug
+    )
+    tenant_context_mode: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="unconfigured", server_default=text("'unconfigured'")
+    )
     config_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     transport_type: Mapped[str] = mapped_column(String(32), nullable=False)

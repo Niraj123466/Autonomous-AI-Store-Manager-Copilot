@@ -4,6 +4,7 @@ from app.models.action_proposal import ActionProposal
 from app.models.activity import ActivityDefinition, ActivityVersion
 from app.models.audit_log import AuditLog
 from app.models.autonomous_execution import AutonomousExecutionJob, AutonomousExecutionState
+from app.models.capability import CapabilityDefinition, CapabilityHealth, CapabilityVersion
 from app.models.conversation import Conversation, ConversationMessage
 from app.models.employee import Employee
 from app.models.erp import PurchaseOrder, PurchaseRequisition, Supplier
@@ -13,6 +14,7 @@ from app.models.mcp_server import MCPServer
 from app.models.mcp_tool import MCPTool
 from app.models.monitoring import MonitoringFinding, MonitoringRun, MonitoringState
 from app.models.organization import Organization
+from app.models.policy import PolicyDefinition, PolicyEvaluationLog
 from app.models.policy_record import PolicyRecord
 from app.models.pos import POSTransaction, POSTransactionItem, SalesTarget
 from app.models.sales_record import SalesRecord
@@ -38,6 +40,9 @@ __all__ = [
     "AuditLog",
     "AutonomousExecutionJob",
     "AutonomousExecutionState",
+    "CapabilityDefinition",
+    "CapabilityHealth",
+    "CapabilityVersion",
     "Conversation",
     "ConversationMessage",
     "CustomerComplaint",
@@ -55,6 +60,8 @@ __all__ = [
     "Organization",
     "POSTransaction",
     "POSTransactionItem",
+    "PolicyDefinition",
+    "PolicyEvaluationLog",
     "PolicyRecord",
     "PurchaseOrder",
     "PurchaseRequisition",

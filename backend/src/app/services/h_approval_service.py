@@ -22,8 +22,16 @@ from app.models.h_approval_request import HApprovalRequest
 from app.models.policy_record import PolicyRecord
 from app.models.wms import TransferRequest
 from app.repositories.h_approval_repository import HApprovalRepository
+from app.schemas.capability import compute_canonical_arguments_hash
+from app.schemas.policy import PolicyActorContext, PolicyChannel, PolicyScopeContext
 from app.services import audit_service
+from app.services.capability_registry_service import (
+    CapabilityRegistryError,
+    CapabilityRegistryService,
+)
 from app.services.copilot_tool_executor import CopilotToolExecutor
+from app.services.policy_context_builder import PolicyContextBuilder
+from app.services.policy_engine import PolicyEngine
 
 
 class HApprovalService:
@@ -83,6 +91,10 @@ class HApprovalService:
         requested_by_user_id: uuid.UUID | None,
         payload: dict[str, Any],
         idempotency_key: str,
+        capability_definition_id: uuid.UUID | None = None,
+        capability_version_id: uuid.UUID | None = None,
+        canonical_arguments_hash: str | None = None,
+        policy_evaluation_id: uuid.UUID | None = None,
     ) -> HApprovalRequest:
         now = datetime.now(UTC)
         ttl_mins = self.resolve_ttl_minutes(
@@ -97,6 +109,10 @@ class HApprovalService:
             target_id=target_id,
             requested_by_user_id=requested_by_user_id,
             payload_json=payload,
+            capability_definition_id=capability_definition_id,
+            capability_version_id=capability_version_id,
+            canonical_arguments_hash=canonical_arguments_hash,
+            policy_evaluation_id=policy_evaluation_id,
             idempotency_key=idempotency_key,
             approval_status="pending",
             execution_status="not_started",
@@ -172,6 +188,106 @@ class HApprovalService:
             raise CopilotForbiddenError("Cross-store approval access is forbidden.")
         return approval
 
+    def _invalidate_approval(
+        self,
+        db: Session,
+        ctx: AuthenticatedContext,
+        approval: HApprovalRequest,
+        *,
+        reason: str,
+    ) -> None:
+        approval.approval_status = "invalidated"
+        approval.updated_at = datetime.now(UTC)
+        self._sync_linked_proposal_status(
+            db, approval.id, "rejected", evidence={"invalidation_reason": reason}
+        )
+        audit_service.record_event(
+            db,
+            event_type="h_approval.invalidated",
+            outcome="denied",
+            visibility_scope="admin_only",
+            organization_id=approval.organization_id,
+            store_id=approval.store_id,
+            actor_user_id=ctx.user_id,
+            actor_role=ctx.role,
+            target_type="h_approval_request",
+            target_id=str(approval.id),
+            details={"reason": reason},
+        )
+        db.commit()
+
+    def _verify_binding_and_reevaluate(
+        self,
+        db: Session,
+        ctx: AuthenticatedContext,
+        approval: HApprovalRequest,
+    ) -> None:
+        """Verify cryptographic binding and re-evaluate PolicyEngine before execution."""
+        if approval.capability_definition_id is None:
+            return
+
+        if approval.canonical_arguments_hash is not None:
+            current_hash = compute_canonical_arguments_hash(approval.payload_json)
+            if current_hash != approval.canonical_arguments_hash:
+                self._invalidate_approval(
+                    db, ctx, approval, reason="canonical_arguments_hash_mismatch"
+                )
+                raise HApprovalConflictError(
+                    "Approval invalidated: bound arguments have changed since request creation."
+                )
+
+        registry = CapabilityRegistryService(db)
+        try:
+            def_read, _ = registry.assert_executable(
+                approval.capability_definition_id,
+                version_id=approval.capability_version_id,
+                store_id=approval.store_id,
+                actor_role=ctx.role,
+                actor_user_id=ctx.user_id,
+            )
+        except CapabilityRegistryError as exc:
+            self._invalidate_approval(db, ctx, approval, reason=f"capability_invalid:{exc}")
+            raise HApprovalConflictError(
+                f"Approval invalidated: capability is no longer executable ({exc})."
+            ) from exc
+
+        if (
+            approval.capability_version_id is not None
+            and def_read.active_version_id != approval.capability_version_id
+        ):
+            self._invalidate_approval(db, ctx, approval, reason="capability_version_changed")
+            raise HApprovalConflictError(
+                "Approval invalidated: active capability version changed since approval request."
+            )
+
+        channel: PolicyChannel
+        if approval.source_channel == "copilot":
+            channel = "copilot"
+        elif approval.source_channel == "autonomous_worker":
+            channel = "autonomous_worker"
+        else:
+            channel = "api"
+        req = PolicyContextBuilder(db).build_request(
+            actor=PolicyActorContext(user_id=ctx.user_id, role=ctx.role),
+            scope=PolicyScopeContext(
+                organization_id=approval.organization_id,
+                store_id=approval.store_id,
+                scope_mode="store",
+            ),
+            channel=channel,
+            capability_definition_id=approval.capability_definition_id,
+            capability_version_id=approval.capability_version_id,
+            validated_arguments=approval.payload_json,
+        )
+        decision, _ = PolicyEngine.evaluate_and_log(db, req)
+        if decision.outcome == "DENY":
+            self._invalidate_approval(
+                db, ctx, approval, reason=f"policy_denied:{decision.reason_code}"
+            )
+            raise CopilotForbiddenError(
+                f"Approval invalidated by policy re-evaluation: {decision.explanation}"
+            )
+
     def approve_and_execute(
         self,
         db: Session,
@@ -187,6 +303,8 @@ class HApprovalService:
         # If already completed, return idempotently without re-executing
         if approval.approval_status == "approved" and approval.execution_status == "completed":
             return approval, True
+
+        self._verify_binding_and_reevaluate(db, ctx, approval)
 
         # Phase A: Persist formal approval decision BEFORE beginning execution
         if approval.approval_status == "pending":

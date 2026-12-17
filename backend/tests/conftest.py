@@ -140,6 +140,24 @@ def _truncate_test_database(url: str) -> None:
                     mod = importlib.util.module_from_spec(spec)
                     spec.loader.exec_module(mod)
                     mod.seed_legacy_activities(conn)
+            has_cap = conn.execute(
+                text("SELECT to_regclass('public.capability_definitions') IS NOT NULL")
+            ).scalar()
+            if has_cap:
+                import importlib.util
+                from pathlib import Path
+
+                mig15_path = (
+                    Path(__file__).resolve().parents[1]
+                    / "alembic"
+                    / "versions"
+                    / "0015_capability_registry_schema.py"
+                )
+                spec15 = importlib.util.spec_from_file_location("mig_0015", mig15_path)
+                if spec15 and spec15.loader:
+                    mod15 = importlib.util.module_from_spec(spec15)
+                    spec15.loader.exec_module(mod15)
+                    mod15.seed_builtin_capabilities(conn)
             has_ctx = conn.execute(
                 text("SELECT to_regclass('security_ctx.active_contexts') IS NOT NULL")
             ).scalar()

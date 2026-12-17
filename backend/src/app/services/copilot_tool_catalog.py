@@ -88,7 +88,7 @@ class CopilotToolCatalog:
             limit=200,
         )
         for tool in mcp_read:
-            if not self._is_tool_eligible(db, tool):
+            if not self._is_tool_eligible(db, tool, role=role):
                 continue
             key = f"mcp.{tool.name}"
             read_tools[key] = GovernedToolEntry(
@@ -113,7 +113,7 @@ class CopilotToolCatalog:
             limit=200,
         )
         for tool in mcp_write:
-            if not self._is_tool_eligible(db, tool):
+            if not self._is_tool_eligible(db, tool, role=role):
                 continue
             key = f"mcp.{tool.name}"
             write_tools[key] = GovernedToolEntry(
@@ -128,7 +128,11 @@ class CopilotToolCatalog:
         return read_tools, write_tools
 
     @staticmethod
-    def _is_tool_eligible(db: Session, tool: MCPTool) -> bool:
+    def _is_tool_eligible(db: Session, tool: MCPTool, *, role: str | None = None) -> bool:
+        if role is not None and isinstance(tool.action_policy_json, dict):
+            allowed_roles = tool.action_policy_json.get("allowed_roles")
+            if isinstance(allowed_roles, list) and allowed_roles and role not in allowed_roles:
+                return False
         server = db.get(MCPServer, tool.server_id)
         return (
             tool.approval_status == "approved"

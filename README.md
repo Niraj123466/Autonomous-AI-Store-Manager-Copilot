@@ -17,6 +17,7 @@ Local demo & supervisor platform for an AI-assisted retail store operations mana
 | **007 — Supervisor Dashboard** | Implemented | React SPA (Store Overview, AI Copilot, Approvals, Tasks & Execution, Monitoring, Audit Logs, MCP Governance, User Management) |
 | **009 — Manager & Store Memory** | Implemented | Owner-only personal preferences + store-scoped operational memory APIs (`/api/v1/memory/*`) & Copilot retrieval |
 | **Phase 1 — DB Security, RLS & Analytics Isolation** | Implemented | `security_ctx` auth bootstrap & transaction-scoped context, PostgreSQL `FORCE ROW LEVEL SECURITY`, `analytics_readonly` single-use ticket isolation, `activity_definitions`/`activity_versions`, worker `lifecycle_stage` preservation (`0009`–`0014`) |
+| **Phase 2 — Universal Capability Registry & Policy Engine** | Implemented | 19-dimension `UniversalCapabilityContract`, 5-state lifecycle & schema drift, deterministic `PolicyEngine` + `FinancialResolver`, governed `CapabilityExecutionService`, cryptographic `HApprovalRequest` binding (`0015`–`0016`) |
 
 ---
 
@@ -107,7 +108,7 @@ Edit `backend/.env` and configure local values (never commit `.env` or real cred
 
 ### Alembic Migrations
 
-Apply all Alembic migrations (`0001` through `0014`) using `MIGRATION_DATABASE_URL`:
+Apply all Alembic migrations (`0001` through `0016`) using `MIGRATION_DATABASE_URL`:
 
 ```bash
 cd backend
@@ -181,7 +182,7 @@ Press `Ctrl+C` in each terminal (Frontend, Worker, Backend). All operational sta
 
 ### PostgreSQL Test Database Requirements
 
-Backend integration tests require a local PostgreSQL test database whose name contains `test` (e.g., `store_manager_test` on `localhost:5432`) migrated to head (`0014_worker_claim_stage`):
+Backend integration tests require a local PostgreSQL test database whose name contains `test` (e.g., `store_manager_test` on `localhost:5432`) migrated to head (`0016_h_approval_invalidated`):
 - `TEST_DATABASE_URL`: PostgreSQL owner/migration URL for the test DB (never set `APP_ENV=production`).
 - `TEST_RUNTIME_DATABASE_URL`: Non-superuser `app_runtime` (`NOBYPASSRLS`) URL for the test DB (used by `runtime_db_session` RLS tests).
 - `TEST_ANALYTICS_DATABASE_URL`: Non-superuser `analytics_readonly` (`NOBYPASSRLS`, `NOINHERIT`, zero `app_runtime` membership) URL for the test DB (used by `analytics_db_session` isolation tests).
@@ -191,7 +192,7 @@ Backend integration tests require a local PostgreSQL test database whose name co
 ```bash
 cd backend
 
-# Lint (source, tests, and Phase 1 migrations 0009-0014)
+# Lint (source, tests, and Phase 1/2 migrations 0009-0016)
 .venv/bin/ruff check src tests alembic/versions/0009_*.py alembic/versions/001*.py
 
 # Strict type checking

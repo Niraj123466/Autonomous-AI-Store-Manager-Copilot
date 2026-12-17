@@ -34,6 +34,7 @@ from app.schemas.mcp import (
     MCPToolRead,
 )
 from app.services import audit_service
+from app.services.capability_registry_service import CapabilityRegistryService
 from app.services.mcp_credentials import CredentialVault
 from app.services.mcp_schema_validator import MCPSchemaValidator, sanitize_untrusted_text
 from app.services.mcp_url_validator import MCPUrlValidator
@@ -482,6 +483,7 @@ class MCPServerService:
             )
             raise
 
+        registry = CapabilityRegistryService(db)
         existing_by_name = {t.name: t for t in self._tool_repo.get_by_server_id(db, server.id)}
         seen_names: set[str] = set()
         new_count = 0
@@ -518,6 +520,13 @@ class MCPServerService:
                     last_discovered_at=now,
                 )
                 self._tool_repo.add(db, new_tool)
+                db.flush()
+                registry.register_mcp_tool_capability(
+                    server=server,
+                    tool=new_tool,
+                    actor_user_id=actor_user_id,
+                    actor_role=actor_role,
+                )
                 new_count += 1
             else:
                 was_unavailable = existing.validation_status == "unavailable"
@@ -548,15 +557,68 @@ class MCPServerService:
                     existing.approved_at = None
                     if validated.discovered_classification == "write":
                         existing.effective_classification = "write"
+
+                    existing_cap = registry.repo.get_definition_by_mcp_tool_id(existing.id)
+                    if validated.validation_status == "invalid_schema":
+                        if existing_cap is not None:
+                            if existing_cap.lifecycle_status in {"enabled", "authorized"}:
+                                existing_cap.lifecycle_status = "disabled"
+                            existing_cap.is_enabled = False
+                            audit_service.record_event(
+                                db,
+                                event_type="capability.invalid_schema_discovered",
+                                outcome="failure",
+                                visibility_scope="admin_only",
+                                organization_id=server.organization_id,
+                                store_id=server.store_id,
+                                actor_user_id=actor_user_id,
+                                actor_role=actor_role,
+                                target_type="capability_definition",
+                                target_id=str(existing_cap.id),
+                                details={
+                                    "capability_key": existing_cap.capability_key,
+                                    "validation_error": validated.validation_error,
+                                },
+                            )
+                    elif existing_cap is not None and schema_changed:
+                        registry.handle_schema_drift(
+                            existing_cap.id,
+                            new_input_schema=validated.input_schema,
+                            new_output_schema=validated.output_schema,
+                            actor_user_id=actor_user_id,
+                            actor_role=actor_role,
+                        )
+                    elif existing_cap is None:
+                        registry.register_mcp_tool_capability(
+                            server=server,
+                            tool=existing,
+                            actor_user_id=actor_user_id,
+                            actor_role=actor_role,
+                        )
                 elif was_unavailable:
                     existing.is_active = False
                     rediscovered_count += 1
+                    existing_cap = registry.repo.get_definition_by_mcp_tool_id(existing.id)
+                    if existing_cap is not None and validated.validation_status == "valid":
+                        registry.record_execution_success(
+                            existing_cap.id,
+                            organization_id=existing_cap.organization_id,
+                            store_id=existing_cap.store_id,
+                        )
 
         for name, tool in existing_by_name.items():
             if name not in seen_names and tool.validation_status != "unavailable":
                 tool.validation_status = "unavailable"
                 tool.is_active = False
                 unavailable_count += 1
+                existing_cap = registry.repo.get_definition_by_mcp_tool_id(tool.id)
+                if existing_cap is not None:
+                    registry.mark_unavailable(
+                        existing_cap.id,
+                        error_code="MCP_TOOL_MISSING",
+                        organization_id=existing_cap.organization_id,
+                        store_id=existing_cap.store_id,
+                    )
 
         server.last_discovered_at = now
         db.flush()

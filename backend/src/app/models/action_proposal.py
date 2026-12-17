@@ -79,6 +79,16 @@ class ActionProposal(Base):
         ForeignKey("mcp_tools.id", ondelete="SET NULL"),
         nullable=True,
     )
+    capability_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("capability_versions.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    policy_evaluation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("policy_evaluation_logs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     validated_arguments_json: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default="{}"
     )

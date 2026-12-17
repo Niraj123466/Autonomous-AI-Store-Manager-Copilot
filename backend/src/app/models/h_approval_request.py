@@ -26,7 +26,8 @@ class HApprovalRequest(Base):
     __tablename__ = "h_approval_requests"
     __table_args__ = (
         CheckConstraint(
-            "approval_status IN ('pending', 'approved', 'rejected', 'expired', 'cancelled')",
+            "approval_status IN "
+            "('pending', 'approved', 'rejected', 'expired', 'cancelled', 'invalidated')",
             name="ck_h_approvals_approval_status",
         ),
         CheckConstraint(
@@ -71,6 +72,22 @@ class HApprovalRequest(Base):
     )
     payload_json: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default="{}"
+    )
+    capability_definition_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("capability_definitions.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    capability_version_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("capability_versions.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    canonical_arguments_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    policy_evaluation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("policy_evaluation_logs.id", ondelete="SET NULL"),
+        nullable=True,
     )
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
     approval_status: Mapped[str] = mapped_column(

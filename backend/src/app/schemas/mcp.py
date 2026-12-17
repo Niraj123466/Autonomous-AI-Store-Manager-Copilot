@@ -65,6 +65,8 @@ class MCPServerRead(BaseModel):
     organization_id: uuid.UUID
     store_id: uuid.UUID | None
     name: str
+    server_slug: str | None = None
+    tenant_context_mode: str = "unconfigured"
     config_key: str | None
     description: str | None
     transport_type: str
@@ -165,6 +167,7 @@ class MCPActionPolicyInput(BaseModel):
         default_factory=_default_allowed_roles
     )
     require_confirmation: bool = True
+    requires_h_approval: bool = False
     notes: str | None = Field(default=None, max_length=500)
 
 
