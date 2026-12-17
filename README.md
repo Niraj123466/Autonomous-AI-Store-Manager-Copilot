@@ -16,6 +16,7 @@ Local demo & supervisor platform for an AI-assisted retail store operations mana
 | **006 — Autonomous Execution** | Implemented | `AUT-11`, `AUT-12` (H), `AUT-13` (H), `AUT-22`, `AUT-30`, PostgreSQL-backed worker, pause/resume |
 | **007 — Supervisor Dashboard** | Implemented | React SPA (Store Overview, AI Copilot, Approvals, Tasks & Execution, Monitoring, Audit Logs, MCP Governance, User Management) |
 | **009 — Manager & Store Memory** | Implemented | Owner-only personal preferences + store-scoped operational memory APIs (`/api/v1/memory/*`) & Copilot retrieval |
+| **Phase 1 — DB Security, RLS & Analytics Isolation** | Implemented | `security_ctx` auth bootstrap & transaction-scoped context, PostgreSQL `FORCE ROW LEVEL SECURITY`, `analytics_readonly` single-use ticket isolation, `activity_definitions`/`activity_versions`, worker `lifecycle_stage` preservation (`0009`–`0014`) |
 
 ---
 
@@ -33,21 +34,30 @@ flowchart LR
   Copilot --> Exec["CopilotToolExecutor & HApprovalService"]
   API --> Mon["MonitoringService (MON-01, 05, 07, 09, 10)"]
   API --> Auto["AutonomousExecutionService & Worker CLI"]
+  API --> AnaSvc["AnalyticsService (Curated Views)"]
   Exec --> Sim["Simulated Adapters (POS, ERP, WMS, HR, Task Desk)"]
   Mon --> Sim
   Auto --> Sim
-  Auth --> DB[("PostgreSQL 16 (app_runtime)")]
+  Auth -->|"security_ctx.* + set_context()"| DB[("PostgreSQL 16 (app_runtime + FORCE RLS)")]
   Copilot --> DB
   Mon --> DB
   Auto --> DB
   Sim --> DB
+  AnaSvc -->|"Single-use ticket + security_invoker"| AnaDB[("PostgreSQL 16 (analytics_readonly)")]
+  AnaDB -.->|"analytics.* views"| DB
+  DB --> Act["activity_definitions & activity_versions"]
   DB --> Audit["Append-Only audit_logs"]
 ```
 
 - **Presentation Layer (`frontend/`)**: React 19 + TypeScript + Vite SPA proxying `/api`, `/health`, and `/ready` to FastAPI.
-- **API & Security Layer (`backend/src/app/api/`, `core/`)**: Enforces Argon2id password hashing, JWT + refresh-token rotation, `Administrator` vs `Manager` RBAC, and strict organization/store isolation.
+- **API & Security Layer (`backend/src/app/api/`, `core/`, `db/security_context.py`)**: Enforces Argon2id password hashing, JWT + refresh-token rotation, `Administrator` vs `Manager` RBAC, and `security_ctx` authentication bootstrap (`authenticate_login`, `authenticate_session`, `authenticate_refresh_token`) plus transaction-scoped `security_ctx` context (`organization_id`, `store_id`, `actor_role`, `scope_mode`) for fail-closed tenant/store isolation.
+- **Database Isolation & Roles (`backend/alembic/versions/0009`–`0014`)**:
+  - **PostgreSQL `FORCE ROW LEVEL SECURITY` (`0011`)**: Enforced across tenant- and store-scoped tables so runtime queries only see rows matching the active transaction's `security_ctx`.
+  - **Dedicated Role Separation**: `app_runtime` (`DATABASE_URL`) handles normal runtime reads/writes under `FORCE RLS`; `analytics_readonly` (`ANALYTICS_DATABASE_URL`, `NOBYPASSRLS`, `NOINHERIT`, zero `app_runtime` membership) handles isolated analytics queries; schema migrations and cross-tenant maintenance use `MIGRATION_DATABASE_URL`.
+  - **Ticket-Based Analytics Isolation (`0012`, `AnalyticsService`)**: `AnalyticsService` issues single-use, short-lived `analytics_tickets` and executes queries over curated `analytics.*` `security_invoker` views on the dedicated `analytics_readonly` pool (fail-closed if `ANALYTICS_DATABASE_URL` is unset or reuses runtime/migration credentials).
+  - **Activity Definitions (`0013`)**: `activity_definitions` and `activity_versions` catalog the 10 seeded legacy `MON-*` and `AUT-*` activities.
 - **AI & Orchestration Layer (`copilot_*.py`)**: 5-intent LangGraph workflow (`information_retrieval`, `analysis`, `planning`, `action`, `out_of_domain`) with structural read/write tool separation, prompt-injection boundaries (`<untrusted_data>`), and `GeminiLLMProvider` (`gemini-3.5-flash-lite`) / `MockLLMProvider`.
-- **Execution, Approval & Persistence (`monitoring_*.py`, `autonomous_*.py`, `h_approval_service.py`)**: `[A]`-type actions execute within policy after confirmation; `[H]`-type actions (`AUT-12`, `AUT-13`) require formal approval on `/approvals` before mutating simulated ERP/WMS state; all operations write to append-only `audit_logs` under the least-privilege `app_runtime` PostgreSQL role.
+- **Execution, Approval & Persistence (`monitoring_*.py`, `autonomous_*.py`, `h_approval_service.py`)**: `[A]`-type actions execute within policy after confirmation; `[H]`-type actions (`AUT-12`, `AUT-13`) require formal approval on `/approvals` before mutating simulated ERP/WMS state; the PostgreSQL-backed worker (`run-execution-worker`) claims jobs via `security_ctx.worker_claim_next_job` while preserving `lifecycle_stage` (`0014`), and all operations write to append-only `audit_logs`.
 
 ---
 
@@ -55,12 +65,25 @@ flowchart LR
 
 - **Python**: `3.11+` (`uv` recommended)
 - **Node.js**: `20+` and `npm`
-- **PostgreSQL**: `15+` running locally on `localhost:5432`
+- **PostgreSQL**: `15+` running locally on `localhost:5432` (verified on PostgreSQL `16.15`)
 - **Gemini API Key**: Required for live AI Copilot chat (`GEMINI_API_KEY` in `backend/.env`). If unset, the API returns an actionable `502` (`"Gemini API key is not configured."`).
 
 ---
 
 ## 1. Environment & Database Setup
+
+### PostgreSQL Role Provisioning (Local Development)
+
+Before running Alembic migrations, create the `store_manager` database (and `store_manager_test` for tests) and provision the restricted `app_runtime` and `analytics_readonly` roles using `backend/scripts/provision_local_db_roles.sql` as a PostgreSQL superuser:
+
+```bash
+psql "$MIGRATION_DATABASE_URL" \
+  -v app_runtime_password="'<STRONG_LOCAL_RUNTIME_PASSWORD>'" \
+  -v analytics_readonly_password="'<STRONG_LOCAL_ANALYTICS_PASSWORD>'" \
+  -f backend/scripts/provision_local_db_roles.sql
+```
+
+This script idempotently provisions `app_runtime` (`NOBYPASSRLS`) and `analytics_readonly` (`NOBYPASSRLS`, `NOINHERIT`, zero `app_runtime` membership). Schema and view grants are applied by Alembic migrations (`0008`, `0011`, `0012`).
 
 ### Backend Environment
 
@@ -71,16 +94,20 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 cp .env.example .env
 ```
 
-Edit `backend/.env` and configure local values (never commit `.env`):
-- `MIGRATION_DATABASE_URL`: PostgreSQL schema-owner connection (e.g., `postgresql+psycopg://postgres:<password>@localhost:5432/store_manager`)
-- `DATABASE_URL`: Restricted runtime connection using `app_runtime` (e.g., `postgresql+psycopg://app_runtime:<password>@localhost:5432/store_manager`)
+Edit `backend/.env` and configure local values (never commit `.env` or real credentials):
+- `MIGRATION_DATABASE_URL`: PostgreSQL schema-owner connection (e.g., `postgresql+psycopg://postgres:<PASSWORD>@localhost:5432/store_manager`)
+- `DATABASE_URL`: Restricted runtime connection using `app_runtime` (e.g., `postgresql+psycopg://app_runtime:<RUNTIME_PASSWORD>@localhost:5432/store_manager`)
+- `ANALYTICS_DATABASE_URL`: Dedicated isolated analytics connection using `analytics_readonly` (e.g., `postgresql+psycopg://analytics_readonly:<ANALYTICS_PASSWORD>@localhost:5432/store_manager`). Must use a distinct role from `DATABASE_URL` and `MIGRATION_DATABASE_URL`; never falls back to runtime credentials.
 - `JWT_SECRET_KEY`: Random 32+ byte secret
 - `BOOTSTRAP_ADMIN_PASSWORD` & `DEMO_MANAGER_PASSWORD`: Local demo passwords
 - `GEMINI_API_KEY`: Your Google Gemini API key (`GEMINI_MODEL=gemini-3.5-flash-lite`)
 
-### PostgreSQL Role & Migrations
+> [!NOTE]
+> **Local Development vs. Production Deployment**: `backend/scripts/provision_local_db_roles.sql`, `.env` files, and `seed-demo` are intended **only for local development and testing**. Production deployments should provision `app_runtime` and `analytics_readonly` via infrastructure-as-code, inject credentials from a secrets manager, enforce TLS (`sslmode=require`), and keep `APP_ENV=production` with `seed-demo` disabled.
 
-Ensure the `store_manager` database and restricted `app_runtime` role exist before running migrations, then apply all Alembic migrations:
+### Alembic Migrations
+
+Apply all Alembic migrations (`0001` through `0014`) using `MIGRATION_DATABASE_URL`:
 
 ```bash
 cd backend
@@ -95,7 +122,7 @@ cd backend
 .venv/bin/python -m app.cli seed-demo
 ```
 
-- `bootstrap-admin` creates the initial `Administrator` (`BOOTSTRAP_ADMIN_EMAIL`, default `admin@example.com` in `org-primary`).
+- `bootstrap-admin` creates the initial `Administrator` (`BOOTSTRAP_ADMIN_EMAIL`, default `admin@example.com` in `org-primary`) using `MIGRATION_DATABASE_URL`.
 - `seed-demo` (`development` / `demo` / `test` only) idempotently seeds `demo-org`, `STORE-001` (`FreshMart Flagship Store #001`), 2 warehouses, 20 SKUs, 7 employees, 14+ days of sales/targets, and `manager@demo.example.com` (`Manager`).
 
 ---
@@ -152,14 +179,37 @@ Press `Ctrl+C` in each terminal (Frontend, Worker, Backend). All operational sta
 
 ## 5. Quality & Test Commands
 
-```bash
-# Backend static checks & test suite (against disposable/test DB)
-cd backend
-.venv/bin/ruff check src tests
-.venv/bin/mypy src/app
-TEST_DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/store_manager_test .venv/bin/pytest -v
+### PostgreSQL Test Database Requirements
 
-# Frontend tests, typecheck, and production build
+Backend integration tests require a local PostgreSQL test database whose name contains `test` (e.g., `store_manager_test` on `localhost:5432`) migrated to head (`0014_worker_claim_stage`):
+- `TEST_DATABASE_URL`: PostgreSQL owner/migration URL for the test DB (never set `APP_ENV=production`).
+- `TEST_RUNTIME_DATABASE_URL`: Non-superuser `app_runtime` (`NOBYPASSRLS`) URL for the test DB (used by `runtime_db_session` RLS tests).
+- `TEST_ANALYTICS_DATABASE_URL`: Non-superuser `analytics_readonly` (`NOBYPASSRLS`, `NOINHERIT`, zero `app_runtime` membership) URL for the test DB (used by `analytics_db_session` isolation tests).
+
+### Backend Checks & Tests
+
+```bash
+cd backend
+
+# Lint (source, tests, and Phase 1 migrations 0009-0014)
+.venv/bin/ruff check src tests alembic/versions/0009_*.py alembic/versions/001*.py
+
+# Strict type checking
+.venv/bin/mypy src/app
+
+# Backend unit tests (no PostgreSQL required)
+.venv/bin/pytest tests/unit -v
+
+# Backend integration tests (against local PostgreSQL test DB)
+TEST_DATABASE_URL="postgresql+psycopg://<OWNER_USER>:<PASSWORD>@localhost:5432/store_manager_test" \
+TEST_RUNTIME_DATABASE_URL="postgresql+psycopg://app_runtime:<RUNTIME_PASSWORD>@localhost:5432/store_manager_test" \
+TEST_ANALYTICS_DATABASE_URL="postgresql+psycopg://analytics_readonly:<ANALYTICS_PASSWORD>@localhost:5432/store_manager_test" \
+.venv/bin/pytest tests/integration -v
+```
+
+### Frontend Checks & Tests
+
+```bash
 cd frontend
 npm test
 npx tsc --noEmit

@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.security import InvalidTokenError, decode_access_token
+from app.db import security_context
 from app.db.session import get_db_session
 from app.models.session import UserSession
 from app.models.store import Store
@@ -70,13 +71,35 @@ def get_current_context(
             detail={"code": "AUTH_UNAUTHORIZED", "message": "Invalid or expired access token."},
         ) from exc
 
+    boot = security_context.authenticate_session(db, session_id=session_id, user_id=user_id)
+    if boot is None:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "code": "AUTH_SESSION_REVOKED",
+                "message": "Session revoked or account inactive.",
+            },
+        )
+
+    scope_mode = "store" if boot.store_id is not None else "org_wide"
+    security_context.set_security_context(
+        db,
+        organization_id=boot.organization_id,
+        store_id=boot.store_id,
+        actor_role=boot.role,
+        scope_mode=scope_mode,
+        actor_user_id=boot.user_id,
+    )
+
     row = db.execute(
         select(UserSession, User)
         .join(User, UserSession.user_id == User.id)
-        .where(UserSession.id == session_id, User.id == user_id)
+        .where(UserSession.id == session_id, User.id == boot.user_id)
     ).first()
 
     if row is None:
+        db.rollback()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={"code": "AUTH_UNAUTHORIZED", "message": "Session not found."},
@@ -89,6 +112,7 @@ def get_current_context(
         or session_obj.expires_at <= now
         or not user_obj.is_active
     ):
+        db.rollback()
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={

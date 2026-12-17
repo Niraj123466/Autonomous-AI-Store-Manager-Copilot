@@ -3,8 +3,25 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import URL, make_url
+
+
+def _parse_postgres_url(raw_url: str, *, field_name: str) -> URL:
+    """Validate a PostgreSQL SQLAlchemy URL without leaking credentials in errors."""
+    cleaned = raw_url.strip()
+    if not cleaned:
+        raise ValueError(f"{field_name} must not be empty.")
+    try:
+        parsed = make_url(cleaned)
+    except Exception as exc:
+        raise ValueError(f"{field_name} is not a valid database URL.") from exc
+    if not parsed.drivername.startswith("postgresql"):
+        raise ValueError(f"{field_name} must use a postgresql driver.")
+    if not parsed.host or not parsed.database or not parsed.username:
+        raise ValueError(f"{field_name} must include username, host, and database name.")
+    return parsed
 
 
 class Settings(BaseSettings):
@@ -24,6 +41,56 @@ class Settings(BaseSettings):
     database_url: str = Field(
         default="postgresql+psycopg://app_runtime:app_runtime@localhost:5432/store_manager"
     )
+    analytics_database_url: str | None = Field(default=None)
+
+    @field_validator("migration_database_url", "database_url")
+    @classmethod
+    def _validate_required_db_urls(cls, value: str, info: object) -> str:
+        field_name = getattr(info, "field_name", "database_url")
+        _parse_postgres_url(value, field_name=str(field_name))
+        return value.strip()
+
+    @field_validator("analytics_database_url")
+    @classmethod
+    def _validate_optional_analytics_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return None
+        _parse_postgres_url(cleaned, field_name="analytics_database_url")
+        return cleaned
+
+    @model_validator(mode="after")
+    def _validate_role_url_separation(self) -> "Settings":
+        """Ensure analytics_database_url never reuses runtime or migration role credentials."""
+        if self.analytics_database_url is None:
+            return self
+        ana_url = _parse_postgres_url(
+            self.analytics_database_url, field_name="analytics_database_url"
+        )
+        runtime_url = _parse_postgres_url(self.database_url, field_name="database_url")
+        mig_url = _parse_postgres_url(
+            self.migration_database_url, field_name="migration_database_url"
+        )
+        if ana_url.username and ana_url.username == runtime_url.username:
+            raise ValueError(
+                "analytics_database_url must use a dedicated role distinct from database_url."
+            )
+        if ana_url.username and ana_url.username == mig_url.username:
+            raise ValueError(
+                "analytics_database_url must use a dedicated role distinct from "
+                "migration_database_url."
+            )
+        return self
+
+    def require_analytics_database_url(self) -> str:
+        """Return configured analytics_database_url or fail closed without fallback."""
+        if not self.analytics_database_url:
+            raise ValueError(
+                "ANALYTICS_DATABASE_URL is required and has no fallback to runtime credentials."
+            )
+        return self.analytics_database_url
 
     jwt_secret_key: str = Field(default="dev-only-insecure-change-me-32-bytes-minimum")
     jwt_algorithm: str = "HS256"

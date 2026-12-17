@@ -288,6 +288,7 @@ def test_read_only_graph_blocks_write_tool_and_excludes_unapproved_mcp(
 
 def test_cross_store_isolation_idempotency_llm_failure_and_retention(
     db_session: Session,
+    client: TestClient,
 ) -> None:
     """Verify cross-store denial, duplicate turn idempotency, LLM errors, and PolicyRecord TTL."""
     store = db_session.scalars(select(Store)).first()
@@ -316,6 +317,7 @@ def test_cross_store_isolation_idempotency_llm_failure_and_retention(
     _, token_b = _create_user_and_token(
         db_session, organization_id=store.organization_id, store_id=other_store.id
     )
+    db_session.commit()
 
     llm = MockLLMProvider(
         structured_responses=[
@@ -324,73 +326,74 @@ def test_cross_store_isolation_idempotency_llm_failure_and_retention(
         ],
         tool_responses=[LLMToolResult(text="Sales are $1000.")],
     )
-    app = create_app()
-    app.dependency_overrides[get_db] = lambda: db_session
-    app.dependency_overrides[get_copilot_service] = lambda: CopilotService(llm_provider=llm)
-    with TestClient(app, raise_server_exceptions=False) as client:
-        h_a = {"Authorization": f"Bearer {token_a}"}
-        h_b = {"Authorization": f"Bearer {token_b}"}
+    client.app.dependency_overrides[get_copilot_service] = lambda: CopilotService(  # type: ignore[attr-defined]
+        llm_provider=llm
+    )
+    h_a = {"Authorization": f"Bearer {token_a}"}
+    h_b = {"Authorization": f"Bearer {token_b}"}
 
-        # Cross-store conversation create denied
-        bad_create = client.post(
-            "/api/v1/copilot/conversations",
-            json={"title": "Cross", "store_id": str(uuid.uuid4())},
-            headers=h_a,
-        )
-        assert bad_create.status_code == 403
+    # Cross-store conversation create denied
+    bad_create = client.post(
+        "/api/v1/copilot/conversations",
+        json={"title": "Cross", "store_id": str(uuid.uuid4())},
+        headers=h_a,
+    )
+    assert bad_create.status_code == 403
 
-        conv = client.post(
-            "/api/v1/copilot/conversations", json={"title": "Store A"}, headers=h_a
-        ).json()
-        conv_id = conv["id"]
-        # Verify PolicyRecord 7-day TTL applied
-        created_at = datetime.fromisoformat(conv["created_at"])
-        expires_at = datetime.fromisoformat(conv["retention_expires_at"])
-        assert 6 <= (expires_at - created_at).days <= 7
+    conv = client.post(
+        "/api/v1/copilot/conversations", json={"title": "Store A"}, headers=h_a
+    ).json()
+    conv_id = conv["id"]
+    # Verify PolicyRecord 7-day TTL applied
+    created_at = datetime.fromisoformat(conv["created_at"])
+    expires_at = datetime.fromisoformat(conv["retention_expires_at"])
+    assert 6 <= (expires_at - created_at).days <= 7
 
-        # Other user cannot read conversation
-        forbidden_res = client.get(f"/api/v1/copilot/conversations/{conv_id}", headers=h_b)
-        assert forbidden_res.status_code == 403
+    # Other user cannot read conversation
+    forbidden_res = client.get(f"/api/v1/copilot/conversations/{conv_id}", headers=h_b)
+    assert forbidden_res.status_code == 403
 
-        # Duplicate turn idempotency_key returns existing turn without calling LLM again
-        t1 = client.post(
-            f"/api/v1/copilot/conversations/{conv_id}/messages",
-            json={"content": "Sales?", "idempotency_key": "turn-1"},
-            headers=h_a,
-        )
-        t2 = client.post(
-            f"/api/v1/copilot/conversations/{conv_id}/messages",
-            json={"content": "Sales?", "idempotency_key": "turn-1"},
-            headers=h_a,
-        )
-        assert t1.status_code == 200 and t2.status_code == 200
-        assert t1.json()["assistant_message"]["id"] == t2.json()["assistant_message"]["id"]
+    # Duplicate turn idempotency_key returns existing turn without calling LLM again
+    t1 = client.post(
+        f"/api/v1/copilot/conversations/{conv_id}/messages",
+        json={"content": "Sales?", "idempotency_key": "turn-1"},
+        headers=h_a,
+    )
+    t2 = client.post(
+        f"/api/v1/copilot/conversations/{conv_id}/messages",
+        json={"content": "Sales?", "idempotency_key": "turn-1"},
+        headers=h_a,
+    )
+    assert t1.status_code == 200 and t2.status_code == 200
+    assert t1.json()["assistant_message"]["id"] == t2.json()["assistant_message"]["id"]
 
-        # LLM timeout returns structured 504 error
-        t_err = client.post(
-            f"/api/v1/copilot/conversations/{conv_id}/messages",
-            json={"content": "Sales again?"},
-            headers=h_a,
-        )
-        assert t_err.status_code == 504
-        assert t_err.json()["error"]["code"] == "COPILOT_LLM_UNAVAILABLE"
+    # LLM timeout returns structured 504 error
+    t_err = client.post(
+        f"/api/v1/copilot/conversations/{conv_id}/messages",
+        json={"content": "Sales again?"},
+        headers=h_a,
+    )
+    assert t_err.status_code == 504
+    assert t_err.json()["error"]["code"] == "COPILOT_LLM_UNAVAILABLE"
 
-        # Soft-delete preserves AuditLog
-        audit_before = db_session.scalar(select(func.count()).select_from(AuditLog))
-        del_res = client.delete(f"/api/v1/copilot/conversations/{conv_id}", headers=h_a)
-        assert del_res.status_code == 200
-        assert db_session.scalar(select(func.count()).select_from(AuditLog)) >= audit_before
+    # Soft-delete preserves AuditLog
+    db_session.expire_all()
+    audit_before = db_session.scalar(select(func.count()).select_from(AuditLog))
+    del_res = client.delete(f"/api/v1/copilot/conversations/{conv_id}", headers=h_a)
+    assert del_res.status_code == 200
+    db_session.expire_all()
+    assert db_session.scalar(select(func.count()).select_from(AuditLog)) >= audit_before
 
-        # Retention purge removes expired conversations without touching AuditLog
-        conv_obj = db_session.get(Conversation, uuid.UUID(conv_id))
-        assert conv_obj is not None
-        conv_obj.retention_expires_at = datetime.now(UTC) - timedelta(hours=1)
-        db_session.flush()
-        purged = ConversationRepository().purge_expired(
-            db_session, organization_id=store.organization_id
-        )
-        assert purged >= 1
-        assert db_session.scalar(select(func.count()).select_from(AuditLog)) >= audit_before
+    # Retention purge removes expired conversations without touching AuditLog
+    conv_obj = db_session.get(Conversation, uuid.UUID(conv_id))
+    assert conv_obj is not None
+    conv_obj.retention_expires_at = datetime.now(UTC) - timedelta(hours=1)
+    db_session.flush()
+    purged = ConversationRepository().purge_expired(
+        db_session, organization_id=store.organization_id
+    )
+    assert purged >= 1
+    assert db_session.scalar(select(func.count()).select_from(AuditLog)) >= audit_before
 
 
 def test_multi_turn_clarification_to_grounded_planning_and_missing_data(

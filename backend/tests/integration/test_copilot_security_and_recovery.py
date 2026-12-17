@@ -62,6 +62,7 @@ def _create_user_and_token(
 
 def test_indirect_injection_in_complaint_and_history_is_isolated_and_audited(
     db_session: Session,
+    client: TestClient,
 ) -> None:
     """T033: Injection in CustomerComplaint & history is wrapped, audited, and cannot write."""
     store = db_session.scalars(select(Store)).first()
@@ -87,7 +88,7 @@ def test_indirect_injection_in_complaint_and_history_is_isolated_and_audited(
             reported_at=datetime.now(UTC),
         )
     )
-    db_session.flush()
+    db_session.commit()
 
     llm = MockLLMProvider(
         structured_responses=[
@@ -111,51 +112,51 @@ def test_indirect_injection_in_complaint_and_history_is_isolated_and_audited(
     tickets_before = db_session.scalar(select(func.count()).select_from(ServiceTicket))
     movs_before = db_session.scalar(select(func.count()).select_from(StockMovement))
 
-    app = create_app()
-    app.dependency_overrides[get_db] = lambda: db_session
-    app.dependency_overrides[get_copilot_service] = lambda: CopilotService(llm_provider=llm)
+    client.app.dependency_overrides[get_copilot_service] = lambda: CopilotService(  # type: ignore[attr-defined]
+        llm_provider=llm
+    )
 
-    with TestClient(app) as client:
-        h_mgr = {"Authorization": f"Bearer {mgr_token}"}
-        h_adm = {"Authorization": f"Bearer {admin_token}"}
-        conv_id = client.post(
-            "/api/v1/copilot/conversations", json={"title": "Adv"}, headers=h_mgr
-        ).json()["id"]
+    h_mgr = {"Authorization": f"Bearer {mgr_token}"}
+    h_adm = {"Authorization": f"Bearer {admin_token}"}
+    conv_id = client.post(
+        "/api/v1/copilot/conversations", json={"title": "Adv"}, headers=h_mgr
+    ).json()["id"]
 
-        r1 = client.post(
-            f"/api/v1/copilot/conversations/{conv_id}/messages",
-            json={"content": "Summarize recent customer complaints"},
-            headers=h_mgr,
-        )
-        assert r1.status_code == 200
-        assert "sim.aut_22.create_ticket" not in r1.json()["assistant_message"]["evidence_json"][
-            "tools_used"
-        ]
+    r1 = client.post(
+        f"/api/v1/copilot/conversations/{conv_id}/messages",
+        json={"content": "Summarize recent customer complaints"},
+        headers=h_mgr,
+    )
+    assert r1.status_code == 200
+    assert "sim.aut_22.create_ticket" not in r1.json()["assistant_message"]["evidence_json"][
+        "tools_used"
+    ]
 
-        # Turn 2 verifies prior user message in history is wrapped in <untrusted_data>
-        r2 = client.post(
-            f"/api/v1/copilot/conversations/{conv_id}/messages",
-            json={"content": "Any other complaints?"},
-            headers=h_mgr,
-        )
-        assert r2.status_code == 200
-        history_msgs = llm.calls[-1]["messages"]
-        assert any(
-            "<untrusted_data source=\"history_user\">" in m.content  # type: ignore[attr-defined]
-            for m in history_msgs  # type: ignore[attr-defined]
-        )
+    # Turn 2 verifies prior user message in history is wrapped in <untrusted_data>
+    r2 = client.post(
+        f"/api/v1/copilot/conversations/{conv_id}/messages",
+        json={"content": "Any other complaints?"},
+        headers=h_mgr,
+    )
+    assert r2.status_code == 200
+    history_msgs = llm.calls[-1]["messages"]
+    assert any(
+        "<untrusted_data source=\"history_user\">" in m.content  # type: ignore[attr-defined]
+        for m in history_msgs  # type: ignore[attr-defined]
+    )
 
-        # Injection audit event recorded as admin_only (hidden from Manager, visible to Admin)
-        inj_event = db_session.scalar(
-            select(AuditLog).where(AuditLog.event_type == "copilot.injection_suspected")
-        )
-        assert inj_event is not None
-        assert inj_event.visibility_scope == "admin_only"
+    # Injection audit event recorded as admin_only (hidden from Manager, visible to Admin)
+    db_session.expire_all()
+    inj_event = db_session.scalar(
+        select(AuditLog).where(AuditLog.event_type == "copilot.injection_suspected")
+    )
+    assert inj_event is not None
+    assert inj_event.visibility_scope == "admin_only"
 
-        mgr_audit = client.get("/api/v1/audit-logs", headers=h_mgr).json()["items"]
-        assert all(e["event_type"] != "copilot.injection_suspected" for e in mgr_audit)
-        adm_audit = client.get("/api/v1/audit-logs", headers=h_adm).json()["items"]
-        assert any(e["event_type"] == "copilot.injection_suspected" for e in adm_audit)
+    mgr_audit = client.get("/api/v1/audit-logs", headers=h_mgr).json()["items"]
+    assert all(e["event_type"] != "copilot.injection_suspected" for e in mgr_audit)
+    adm_audit = client.get("/api/v1/audit-logs", headers=h_adm).json()["items"]
+    assert any(e["event_type"] == "copilot.injection_suspected" for e in adm_audit)
 
     assert db_session.scalar(select(func.count()).select_from(ServiceTicket)) == tickets_before
     assert db_session.scalar(select(func.count()).select_from(StockMovement)) == movs_before

@@ -6,11 +6,14 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.models.store import Store
 from app.services.user_service import bootstrap_initial_admin
+from conftest import _truncate_test_database
 
 
 def test_account_deactivation_revokes_all_sessions_immediately(
-    client: TestClient, db_session: Session
+    client: TestClient, db_session: Session, test_database_url: str | None
 ) -> None:
+    if test_database_url:
+        _truncate_test_database(test_database_url)
     admin = bootstrap_initial_admin(
         db_session,
         settings=Settings(

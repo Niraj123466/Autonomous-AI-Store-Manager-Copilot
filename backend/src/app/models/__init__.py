@@ -1,6 +1,7 @@
 """SQLAlchemy ORM models."""
 
 from app.models.action_proposal import ActionProposal
+from app.models.activity import ActivityDefinition, ActivityVersion
 from app.models.audit_log import AuditLog
 from app.models.autonomous_execution import AutonomousExecutionJob, AutonomousExecutionState
 from app.models.conversation import Conversation, ConversationMessage
@@ -32,6 +33,8 @@ from app.models.wms import InventoryBalance, StockMovement, TransferRequest
 
 __all__ = [
     "ActionProposal",
+    "ActivityDefinition",
+    "ActivityVersion",
     "AuditLog",
     "AutonomousExecutionJob",
     "AutonomousExecutionState",

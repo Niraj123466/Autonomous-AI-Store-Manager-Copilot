@@ -64,6 +64,7 @@ def _build_client(db: Session, llm: MockLLMProvider) -> Generator[TestClient, No
 
 def test_copilot_retrieves_own_prefs_and_store_memory_across_conversations(
     db_session: Session,
+    client: TestClient,
 ) -> None:
     store1 = db_session.scalars(select(Store)).first()
     assert store1 is not None
@@ -100,7 +101,7 @@ def test_copilot_retrieves_own_prefs_and_store_memory_across_conversations(
             updated_by_user_id=mgr1.id,
         )
     )
-    db_session.flush()
+    db_session.commit()
 
     recorded_tool_prompts: list[str] = []
 
@@ -118,50 +119,54 @@ def test_copilot_retrieves_own_prefs_and_store_memory_across_conversations(
         tool_handler=_tool_handler,
     )
 
-    for client in _build_client(db_session, llm):
-        # Manager 1 starts a new conversation in Store 1
-        c1 = client.post(
-            "/api/v1/copilot/conversations",
-            headers={"Authorization": f"Bearer {tok1}"},
-            json={"title": "Dairy check"},
-        ).json()["id"]
-        t1 = client.post(
-            f"/api/v1/copilot/conversations/{c1}/messages",
-            headers={"Authorization": f"Bearer {tok1}"},
-            json={"content": "When do dairy deliveries arrive?"},
-        )
-        assert t1.status_code == 200
+    client.app.dependency_overrides[get_copilot_service] = lambda: CopilotService(  # type: ignore[attr-defined]
+        llm_provider=llm
+    )
 
-        # Verify memory_context was passed as untrusted_data, NOT saved in ConversationMessage
-        combined_prompt = recorded_tool_prompts[0]
-        assert '<untrusted_data source="memory_context">' in combined_prompt
-        assert "concise_bullets" in combined_prompt
-        assert "Dairy deliveries arrive at rear dock before 06:00." in combined_prompt
+    # Manager 1 starts a new conversation in Store 1
+    c1 = client.post(
+        "/api/v1/copilot/conversations",
+        headers={"Authorization": f"Bearer {tok1}"},
+        json={"title": "Dairy check"},
+    ).json()["id"]
+    t1 = client.post(
+        f"/api/v1/copilot/conversations/{c1}/messages",
+        headers={"Authorization": f"Bearer {tok1}"},
+        json={"content": "When do dairy deliveries arrive?"},
+    )
+    assert t1.status_code == 200
 
-        stored_msgs = list(
-            db_session.scalars(
-                select(ConversationMessage).where(
-                    ConversationMessage.conversation_id == uuid.UUID(c1)
-                )
-            ).all()
-        )
-        assert all("Dairy deliveries arrive" not in m.content for m in stored_msgs)
+    # Verify memory_context was passed as untrusted_data, NOT saved in ConversationMessage
+    combined_prompt = recorded_tool_prompts[0]
+    assert '<untrusted_data source="memory_context">' in combined_prompt
+    assert "concise_bullets" in combined_prompt
+    assert "Dairy deliveries arrive at rear dock before 06:00." in combined_prompt
 
-        # Manager 2 in Store 2 does NOT receive Manager 1's prefs or Store 1's memory
-        c2 = client.post(
-            "/api/v1/copilot/conversations",
-            headers={"Authorization": f"Bearer {tok2}"},
-            json={"title": "Store 2 check"},
-        ).json()["id"]
-        t2 = client.post(
-            f"/api/v1/copilot/conversations/{c2}/messages",
-            headers={"Authorization": f"Bearer {tok2}"},
-            json={"content": "When do dairy deliveries arrive?"},
-        )
-        assert t2.status_code == 200
-        combined_s2 = recorded_tool_prompts[1]
-        assert "concise_bullets" not in combined_s2
-        assert "Dairy deliveries arrive at rear dock" not in combined_s2
+    db_session.expire_all()
+    stored_msgs = list(
+        db_session.scalars(
+            select(ConversationMessage).where(
+                ConversationMessage.conversation_id == uuid.UUID(c1)
+            )
+        ).all()
+    )
+    assert all("Dairy deliveries arrive" not in m.content for m in stored_msgs)
+
+    # Manager 2 in Store 2 does NOT receive Manager 1's prefs or Store 1's memory
+    c2 = client.post(
+        "/api/v1/copilot/conversations",
+        headers={"Authorization": f"Bearer {tok2}"},
+        json={"title": "Store 2 check"},
+    ).json()["id"]
+    t2 = client.post(
+        f"/api/v1/copilot/conversations/{c2}/messages",
+        headers={"Authorization": f"Bearer {tok2}"},
+        json={"content": "When do dairy deliveries arrive?"},
+    )
+    assert t2.status_code == 200
+    combined_s2 = recorded_tool_prompts[1]
+    assert "concise_bullets" not in combined_s2
+    assert "Dairy deliveries arrive at rear dock" not in combined_s2
 
 
 def test_memory_prompt_injection_isolated_and_action_proposal_preserved(

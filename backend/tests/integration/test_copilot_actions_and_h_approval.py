@@ -64,7 +64,10 @@ def _create_user_and_token(
     return user, token
 
 
-def test_a_type_action_proposal_confirm_verify_and_idempotency(db_session: Session) -> None:
+def test_a_type_action_proposal_confirm_verify_and_idempotency(
+    db_session: Session,
+    client: TestClient,
+) -> None:
     """T029: AUT-22 [A] proposes without mutating, executes once on confirm, verifies ticket."""
     store = db_session.scalars(select(Store)).first()
     assert store is not None
@@ -74,6 +77,7 @@ def test_a_type_action_proposal_confirm_verify_and_idempotency(db_session: Sessi
     _, admin_token = _create_user_and_token(
         db_session, organization_id=store.organization_id, store_id=None, role="Administrator"
     )
+    db_session.commit()
 
     llm = MockLLMProvider(
         structured_responses=[
@@ -87,60 +91,65 @@ def test_a_type_action_proposal_confirm_verify_and_idempotency(db_session: Sessi
     )
     tickets_before = db_session.scalar(select(func.count()).select_from(ServiceTicket))
 
-    app = create_app()
-    app.dependency_overrides[get_db] = lambda: db_session
-    app.dependency_overrides[get_copilot_service] = lambda: CopilotService(llm_provider=llm)
-    app.dependency_overrides[get_h_approval_service] = lambda: HApprovalService()
+    client.app.dependency_overrides[get_copilot_service] = lambda: CopilotService(  # type: ignore[attr-defined]
+        llm_provider=llm
+    )
+    client.app.dependency_overrides[get_h_approval_service] = lambda: HApprovalService()  # type: ignore[attr-defined]
 
-    with TestClient(app) as client:
-        h_mgr = {"Authorization": f"Bearer {mgr_token}"}
-        h_adm = {"Authorization": f"Bearer {admin_token}"}
-        conv_id = client.post(
-            "/api/v1/copilot/conversations", json={"title": "A-Action"}, headers=h_mgr
-        ).json()["id"]
+    h_mgr = {"Authorization": f"Bearer {mgr_token}"}
+    h_adm = {"Authorization": f"Bearer {admin_token}"}
+    conv_id = client.post(
+        "/api/v1/copilot/conversations", json={"title": "A-Action"}, headers=h_mgr
+    ).json()["id"]
 
-        turn = client.post(
-            f"/api/v1/copilot/conversations/{conv_id}/messages",
-            json={"content": "Create a high priority ticket for spoiled milk"},
-            headers=h_mgr,
-        )
-        assert turn.status_code == 200
-        proposal = turn.json()["action_proposal"]
-        assert proposal is not None
-        assert proposal["status"] == "pending_confirmation"
-        assert proposal["requires_h_approval"] is False
-        # Zero tickets created before confirmation
-        assert db_session.scalar(select(func.count()).select_from(ServiceTicket)) == tickets_before
+    turn = client.post(
+        f"/api/v1/copilot/conversations/{conv_id}/messages",
+        json={"content": "Create a high priority ticket for spoiled milk"},
+        headers=h_mgr,
+    )
+    assert turn.status_code == 200
+    proposal = turn.json()["action_proposal"]
+    assert proposal is not None
+    assert proposal["status"] == "pending_confirmation"
+    assert proposal["requires_h_approval"] is False
+    # Zero tickets created before confirmation
+    db_session.expire_all()
+    assert db_session.scalar(select(func.count()).select_from(ServiceTicket)) == tickets_before
 
-        prop_id = proposal["id"]
-        # Org-scoped Admin can view Manager's proposal (FR-017) but cannot confirm it
-        assert client.get(f"/api/v1/copilot/proposals/{prop_id}", headers=h_adm).status_code == 200
-        assert (
-            client.post(f"/api/v1/copilot/proposals/{prop_id}/confirm", headers=h_adm).status_code
-            == 403
-        )
+    prop_id = proposal["id"]
+    # Org-scoped Admin can view Manager's proposal (FR-017) but cannot confirm it
+    assert client.get(f"/api/v1/copilot/proposals/{prop_id}", headers=h_adm).status_code == 200
+    assert (
+        client.post(f"/api/v1/copilot/proposals/{prop_id}/confirm", headers=h_adm).status_code
+        == 403
+    )
 
-        # Initiating Manager confirms
-        c1 = client.post(f"/api/v1/copilot/proposals/{prop_id}/confirm", headers=h_mgr)
-        assert c1.status_code == 200
-        assert c1.json()["status"] == "completed"
-        assert c1.json()["verification_evidence_json"]["verified"] is True
-        assert (
-            db_session.scalar(select(func.count()).select_from(ServiceTicket))
-            == (tickets_before or 0) + 1
-        )
+    # Initiating Manager confirms
+    c1 = client.post(f"/api/v1/copilot/proposals/{prop_id}/confirm", headers=h_mgr)
+    assert c1.status_code == 200
+    assert c1.json()["status"] == "completed"
+    assert c1.json()["verification_evidence_json"]["verified"] is True
+    db_session.expire_all()
+    assert (
+        db_session.scalar(select(func.count()).select_from(ServiceTicket))
+        == (tickets_before or 0) + 1
+    )
 
-        # Repeated confirmation is idempotent (still only +1 ticket)
-        c2 = client.post(f"/api/v1/copilot/proposals/{prop_id}/confirm", headers=h_mgr)
-        assert c2.status_code == 200
-        assert c2.json()["status"] == "completed"
-        assert (
-            db_session.scalar(select(func.count()).select_from(ServiceTicket))
-            == (tickets_before or 0) + 1
-        )
+    # Repeated confirmation is idempotent (still only +1 ticket)
+    c2 = client.post(f"/api/v1/copilot/proposals/{prop_id}/confirm", headers=h_mgr)
+    assert c2.status_code == 200
+    assert c2.json()["status"] == "completed"
+    db_session.expire_all()
+    assert (
+        db_session.scalar(select(func.count()).select_from(ServiceTicket))
+        == (tickets_before or 0) + 1
+    )
 
 
-def test_h_type_aut12_and_aut13_formal_approval_and_rejection(db_session: Session) -> None:
+def test_h_type_aut12_and_aut13_formal_approval_and_rejection(
+    db_session: Session,
+    client: TestClient,
+) -> None:
     """T029: AUT-12 & AUT-13 require formal H-approval after chat confirmation."""
     store = db_session.scalars(select(Store)).first()
     assert store is not None
@@ -162,6 +171,7 @@ def test_h_type_aut12_and_aut13_formal_approval_and_rejection(db_session: Sessio
     _, other_mgr_token = _create_user_and_token(
         db_session, organization_id=store.organization_id, store_id=other_store.id, role="Manager"
     )
+    db_session.commit()
 
     llm = MockLLMProvider(
         structured_responses=[
@@ -194,90 +204,94 @@ def test_h_type_aut12_and_aut13_formal_approval_and_rejection(db_session: Sessio
     movs_before = db_session.scalar(select(func.count()).select_from(StockMovement))
     pos_before = db_session.scalar(select(func.count()).select_from(PurchaseOrder))
 
-    app = create_app()
-    app.dependency_overrides[get_db] = lambda: db_session
-    app.dependency_overrides[get_copilot_service] = lambda: CopilotService(llm_provider=llm)
-    app.dependency_overrides[get_h_approval_service] = lambda: HApprovalService()
+    client.app.dependency_overrides[get_copilot_service] = lambda: CopilotService(  # type: ignore[attr-defined]
+        llm_provider=llm
+    )
+    client.app.dependency_overrides[get_h_approval_service] = lambda: HApprovalService()  # type: ignore[attr-defined]
 
-    with TestClient(app) as client:
-        h_mgr = {"Authorization": f"Bearer {mgr_token}"}
-        h_other = {"Authorization": f"Bearer {other_mgr_token}"}
-        conv_id = client.post(
-            "/api/v1/copilot/conversations", json={"title": "H-Actions"}, headers=h_mgr
-        ).json()["id"]
+    h_mgr = {"Authorization": f"Bearer {mgr_token}"}
+    h_other = {"Authorization": f"Bearer {other_mgr_token}"}
+    conv_id = client.post(
+        "/api/v1/copilot/conversations", json={"title": "H-Actions"}, headers=h_mgr
+    ).json()["id"]
 
-        # 1) AUT-13 TransferRequest: chat confirm -> awaiting_h_approval (0 StockMovements)
-        t1 = client.post(
-            f"/api/v1/copilot/conversations/{conv_id}/messages",
-            json={"content": "Transfer 2 units to warehouse 2"},
-            headers=h_mgr,
-        ).json()
-        p_tr_id = t1["action_proposal"]["id"]
-        c_tr = client.post(f"/api/v1/copilot/proposals/{p_tr_id}/confirm", headers=h_mgr)
-        assert c_tr.status_code == 200
-        assert c_tr.json()["status"] == "awaiting_h_approval"
-        app_tr_id = c_tr.json()["h_approval_request_id"]
-        assert app_tr_id is not None
-        assert db_session.scalar(select(func.count()).select_from(StockMovement)) == movs_before
+    # 1) AUT-13 TransferRequest: chat confirm -> awaiting_h_approval (0 StockMovements)
+    t1 = client.post(
+        f"/api/v1/copilot/conversations/{conv_id}/messages",
+        json={"content": "Transfer 2 units to warehouse 2"},
+        headers=h_mgr,
+    ).json()
+    p_tr_id = t1["action_proposal"]["id"]
+    c_tr = client.post(f"/api/v1/copilot/proposals/{p_tr_id}/confirm", headers=h_mgr)
+    assert c_tr.status_code == 200
+    assert c_tr.json()["status"] == "awaiting_h_approval"
+    app_tr_id = c_tr.json()["h_approval_request_id"]
+    assert app_tr_id is not None
+    db_session.expire_all()
+    assert db_session.scalar(select(func.count()).select_from(StockMovement)) == movs_before
 
-        # Cross-store Manager denied from approving
-        assert (
-            client.post(
-                f"/api/v1/copilot/approvals/{app_tr_id}/approve", json={}, headers=h_other
-            ).status_code
-            == 403
-        )
+    # Cross-store Manager denied from approving
+    assert (
+        client.post(
+            f"/api/v1/copilot/approvals/{app_tr_id}/approve", json={}, headers=h_other
+        ).status_code
+        == 403
+    )
 
-        # Formal H-approval executes transfer & verifies StockMovement
-        app_res = client.post(
-            f"/api/v1/copilot/approvals/{app_tr_id}/approve",
-            json={"reason": "Approved"},
-            headers=h_mgr,
-        )
-        assert app_res.status_code == 200
-        assert app_res.json()["execution_verified"] is True
-        assert app_res.json()["approval"]["approval_status"] == "approved"
-        assert app_res.json()["approval"]["execution_status"] == "completed"
-        assert (
-            db_session.scalar(select(func.count()).select_from(StockMovement))
-            == (movs_before or 0) + 1
-        )
-        assert (
-            client.get(f"/api/v1/copilot/proposals/{p_tr_id}", headers=h_mgr).json()["status"]
-            == "completed"
-        )
+    # Formal H-approval executes transfer & verifies StockMovement
+    app_res = client.post(
+        f"/api/v1/copilot/approvals/{app_tr_id}/approve",
+        json={"reason": "Approved"},
+        headers=h_mgr,
+    )
+    assert app_res.status_code == 200
+    assert app_res.json()["execution_verified"] is True
+    assert app_res.json()["approval"]["approval_status"] == "approved"
+    assert app_res.json()["approval"]["execution_status"] == "completed"
+    db_session.expire_all()
+    assert (
+        db_session.scalar(select(func.count()).select_from(StockMovement))
+        == (movs_before or 0) + 1
+    )
+    assert (
+        client.get(f"/api/v1/copilot/proposals/{p_tr_id}", headers=h_mgr).json()["status"]
+        == "completed"
+    )
 
-        # 2) AUT-12 PurchaseRequisition: chat confirm -> awaiting_h_approval -> formal reject
-        t2 = client.post(
-            f"/api/v1/copilot/conversations/{conv_id}/messages",
-            json={"content": "Prepare purchase requisition for 10 units"},
-            headers=h_mgr,
-        ).json()
-        p_req_id = t2["action_proposal"]["id"]
-        c_req = client.post(f"/api/v1/copilot/proposals/{p_req_id}/confirm", headers=h_mgr).json()
-        assert c_req["status"] == "awaiting_h_approval"
-        app_req_id = c_req["h_approval_request_id"]
+    # 2) AUT-12 PurchaseRequisition: chat confirm -> awaiting_h_approval -> formal reject
+    t2 = client.post(
+        f"/api/v1/copilot/conversations/{conv_id}/messages",
+        json={"content": "Prepare purchase requisition for 10 units"},
+        headers=h_mgr,
+    ).json()
+    p_req_id = t2["action_proposal"]["id"]
+    c_req = client.post(
+        f"/api/v1/copilot/proposals/{p_req_id}/confirm", headers=h_mgr
+    ).json()
+    assert c_req["status"] == "awaiting_h_approval"
+    app_req_id = c_req["h_approval_request_id"]
 
-        rej_res = client.post(
-            f"/api/v1/copilot/approvals/{app_req_id}/reject",
-            json={"reason": "Not needed"},
-            headers=h_mgr,
+    rej_res = client.post(
+        f"/api/v1/copilot/approvals/{app_req_id}/reject",
+        json={"reason": "Not needed"},
+        headers=h_mgr,
+    )
+    assert rej_res.status_code == 200
+    assert rej_res.json()["approval_status"] == "rejected"
+    assert rej_res.json()["execution_status"] == "not_started"
+    db_session.expire_all()
+    assert db_session.scalar(select(func.count()).select_from(PurchaseOrder)) == pos_before
+    assert (
+        client.get(f"/api/v1/copilot/proposals/{p_req_id}", headers=h_mgr).json()["status"]
+        == "rejected"
+    )
+    req_row = db_session.scalar(
+        select(PurchaseRequisition).where(
+            PurchaseRequisition.requisition_ref == c_req["idempotency_key"]
         )
-        assert rej_res.status_code == 200
-        assert rej_res.json()["approval_status"] == "rejected"
-        assert rej_res.json()["execution_status"] == "not_started"
-        assert db_session.scalar(select(func.count()).select_from(PurchaseOrder)) == pos_before
-        assert (
-            client.get(f"/api/v1/copilot/proposals/{p_req_id}", headers=h_mgr).json()["status"]
-            == "rejected"
-        )
-        req_row = db_session.scalar(
-            select(PurchaseRequisition).where(
-                PurchaseRequisition.requisition_ref == c_req["idempotency_key"]
-            )
-        )
-        assert req_row is not None and req_row.status == "rejected"
-        assert db_session.scalar(select(func.count()).select_from(TransferRequest)) >= 1
+    )
+    assert req_row is not None and req_row.status == "rejected"
+    assert db_session.scalar(select(func.count()).select_from(TransferRequest)) >= 1
 
 
 def test_expiry_rejection_crash_reconciliation_and_h_recovery(db_session: Session) -> None:

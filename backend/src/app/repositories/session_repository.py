@@ -33,14 +33,17 @@ def create_refresh_token(
 
 
 def get_refresh_token_context(
-    db: Session, *, token_hash: str
+    db: Session, *, token_hash: str, lock_for_update: bool = False
 ) -> tuple[RefreshToken, UserSession, User] | None:
-    row = db.execute(
+    stmt = (
         select(RefreshToken, UserSession, User)
         .join(UserSession, RefreshToken.session_id == UserSession.id)
         .join(User, UserSession.user_id == User.id)
         .where(RefreshToken.token_hash == token_hash)
-    ).first()
+    )
+    if lock_for_update:
+        stmt = stmt.with_for_update(of=RefreshToken)
+    row = db.execute(stmt).first()
     if row is None:
         return None
     return row[0], row[1], row[2]

@@ -7,13 +7,11 @@ from typing import Any
 
 import yaml
 from pydantic import BaseModel, Field, HttpUrl, ValidationError
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.adapters.exceptions import MCPRegistryError
 from app.core.config import Settings, get_settings
-from app.models.organization import Organization
-from app.models.store import Store
+from app.db import security_context
 from app.repositories.mcp_server_repository import MCPServerRepository
 from app.schemas.mcp import (
     MCPAuthConfigInput,
@@ -135,39 +133,37 @@ class MCPConfigSyncService:
                 if entry.transport_type != "streamable_http":
                     raise ValueError(f"Unsupported transport_type '{entry.transport_type}'.")
 
-                org = db.scalar(
-                    select(Organization).where(Organization.code == entry.organization_code)
+                resolved = security_context.resolve_org_store_by_code(
+                    db, org_code=entry.organization_code, store_code=entry.store_code
                 )
-                if org is None or (
-                    restrict_organization_id is not None and org.id != restrict_organization_id
-                ):
+                if resolved is None:
+                    raise ValueError(
+                        "MCP_CONFIG_INVALID_SCOPE: unknown or unauthorized "
+                        f"organization_code '{entry.organization_code}' / "
+                        f"store_code '{entry.store_code}'."
+                    )
+                org_id, store_id = resolved
+                if restrict_organization_id is not None and org_id != restrict_organization_id:
                     raise ValueError(
                         "MCP_CONFIG_INVALID_SCOPE: unknown or unauthorized "
                         f"organization_code '{entry.organization_code}'."
                     )
-
-                store_id: uuid.UUID | None = None
-                if entry.store_code:
-                    store = db.scalar(
-                        select(Store).where(
-                            Store.organization_id == org.id,
-                            Store.code == entry.store_code,
-                        )
+                if restrict_organization_id is None:
+                    security_context.set_security_context(
+                        db,
+                        organization_id=org_id,
+                        store_id=store_id,
+                        actor_role="system_sync",
+                        scope_mode="store" if store_id is not None else "org_wide",
                     )
-                    if store is None:
-                        raise ValueError(
-                            f"MCP_CONFIG_INVALID_SCOPE: unknown store_code '{entry.store_code}' "
-                            f"for organization '{entry.organization_code}'."
-                        )
-                    store_id = store.id
 
                 cfg_key = entry.config_key or entry.name
                 existing = self._server_repo.get_by_config_key_in_scope(
-                    db, organization_id=org.id, store_id=store_id, config_key=cfg_key
+                    db, organization_id=org_id, store_id=store_id, config_key=cfg_key
                 )
                 if existing is None:
                     existing = self._server_repo.get_by_name_in_scope(
-                        db, organization_id=org.id, store_id=store_id, name=entry.name
+                        db, organization_id=org_id, store_id=store_id, name=entry.name
                     )
 
                 if existing is None:
@@ -184,7 +180,7 @@ class MCPConfigSyncService:
                     )
                     self._server_service.register_server(
                         db,
-                        organization_id=org.id,
+                        organization_id=org_id,
                         actor_user_id=actor_user_id,
                         actor_role=actor_role,
                         payload=create_payload,
@@ -207,14 +203,18 @@ class MCPConfigSyncService:
                     self._server_service.update_server(
                         db,
                         server_id=existing.id,
-                        organization_id=org.id,
+                        organization_id=org_id,
                         actor_user_id=actor_user_id,
                         actor_role=actor_role,
                         payload=update_payload,
                         allow_encrypted_db=False,
                     )
                     updated += 1
+                if restrict_organization_id is None:
+                    db.commit()
             except (ValidationError, MCPRegistryError, ValueError) as exc:
+                if restrict_organization_id is None:
+                    db.rollback()
                 failed += 1
                 err_text = f"Entry #{idx}: {str(exc)[:200]}"
                 errors.append(err_text)

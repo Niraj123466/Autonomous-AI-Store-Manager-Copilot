@@ -13,6 +13,7 @@ from app.adapters.exceptions import (
     AutonomousExecutionNotFoundError,
 )
 from app.core.deps import AuthenticatedContext, get_current_context, get_db
+from app.db import security_context
 from app.models.store import Store
 from app.repositories.autonomous_execution_repository import AutonomousExecutionRepository
 from app.schemas.autonomous_execution import (
@@ -86,9 +87,24 @@ def trigger_scheduled_execution_scan(
 
     if x_execution_schedule_token is not None:
         if not svc.verify_schedule_token(x_execution_schedule_token):
+            security_context.record_preauth_security_event(
+                db,
+                event_type="auth.scheduled_token_denied",
+                outcome="denied",
+                target_id="executions.scheduled_run",
+                reason="invalid_schedule_token",
+            )
+            db.commit()
             raise AutonomousExecutionForbiddenError("Invalid scheduled execution token.")
         svc.check_schedule_allowlists(
             organization_id=body.organization_id, store_id=body.store_id
+        )
+        security_context.set_security_context(
+            db,
+            organization_id=body.organization_id,
+            store_id=body.store_id,
+            actor_role="system_scheduler",
+            scope_mode="store",
         )
     elif credentials is not None:
         ctx = get_current_context(credentials=credentials, db=db)

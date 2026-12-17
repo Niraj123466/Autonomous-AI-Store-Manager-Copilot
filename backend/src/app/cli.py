@@ -3,8 +3,10 @@
 import argparse
 import sys
 
+from sqlalchemy.orm import Session, sessionmaker
+
 from app.core.config import get_settings
-from app.db.session import SessionLocal
+from app.db.session import SessionLocal, create_db_engine
 from app.repositories.conversation_repository import ConversationRepository
 from app.repositories.mcp_server_repository import MCPServerRepository
 from app.services import audit_service
@@ -55,7 +57,25 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    db = SessionLocal()
+    # Least-privilege CLI session routing:
+    # - Platform/bootstrap (bootstrap-admin, seed-demo) & cross-tenant maintenance
+    #   (rotate-mcp-credentials, purge-expired-conversations) use migration_database_url.
+    # - Tenant-scoped config sync (sync-mcp-config) & worker (run-execution-worker)
+    #   use app_runtime (SessionLocal) with explicit security_ctx.
+    if args.command in {
+        "bootstrap-admin",
+        "seed-demo",
+        "rotate-mcp-credentials",
+        "purge-expired-conversations",
+    }:
+        maint_engine = create_db_engine(get_settings().migration_database_url)
+        maint_factory = sessionmaker(
+            bind=maint_engine, autoflush=False, autocommit=False, expire_on_commit=False
+        )
+        db: Session = maint_factory()
+    else:
+        maint_engine = None
+        db = SessionLocal()
     try:
         if args.command == "bootstrap-admin":
             admin = bootstrap_initial_admin(db)
@@ -124,6 +144,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     finally:
         db.close()
+        if maint_engine is not None:
+            maint_engine.dispose()
 
     return 1
 

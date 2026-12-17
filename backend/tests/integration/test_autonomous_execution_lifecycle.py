@@ -2,8 +2,9 @@
 
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+import pytest
+from sqlalchemy import create_engine, func, select
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import Settings
 from app.core.deps import AuthenticatedContext
@@ -23,6 +24,7 @@ from app.services.autonomous_execution_service import AutonomousExecutionService
 from app.services.autonomous_worker_service import AutonomousWorkerService
 from app.services.h_approval_service import HApprovalService
 from app.services.seed_service import seed_demo_data
+from conftest import _truncate_test_database
 
 
 def _setup_store(db: Session) -> tuple[Organization, Store, User, list[Warehouse], list[SKU]]:
@@ -43,100 +45,144 @@ def _setup_store(db: Session) -> tuple[Organization, Store, User, list[Warehouse
     return org, store, mgr, whs, skus
 
 
-def test_aut_11_two_phase_task_completion_and_duplicate_replay(db_session: Session) -> None:
-    _, store, mgr, whs, skus = _setup_store(db_session)
-    sku = skus[0]
-    wh = whs[0]
-
-    # Set all other SKUs' shelf_quantity healthy so only sku[0] triggers AUT-11
-    for other in db_session.scalars(
-        select(InventoryBalance).where(
-            InventoryBalance.store_id == store.id,
-            InventoryBalance.sku_id != sku.id,
-        )
-    ).all():
-        other.shelf_quantity = 20
-
-    bal = db_session.scalar(
-        select(InventoryBalance).where(
-            InventoryBalance.store_id == store.id,
-            InventoryBalance.warehouse_id == wh.id,
-            InventoryBalance.sku_id == sku.id,
-        )
+def test_aut_11_two_phase_task_completion_and_duplicate_replay(
+    test_database_url: str | None,
+) -> None:
+    if not test_database_url:
+        pytest.skip("TEST_DATABASE_URL required")
+    engine = create_engine(
+        test_database_url, pool_pre_ping=True, pool_reset_on_return="rollback"
     )
-    assert bal is not None
-    bal.shelf_quantity = 1
-    bal.backroom_quantity = 30
-    db_session.flush()
-
-    svc = AutonomousExecutionService()
-    scan = svc.scan_and_enqueue(
-        db_session,
-        store=store,
-        trigger_type="manual",
-        activities=["AUT-11"],
-        idempotency_key="aut11-test",
-        actor_user_id=mgr.id,
-        actor_role=mgr.role,
-        process_inline=True,
-        commit=False,
+    SessionLocal = sessionmaker(
+        bind=engine, autoflush=False, autocommit=False, expire_on_commit=False
     )
-    assert scan.jobs_enqueued == 1
-    job = db_session.scalar(
-        select(AutonomousExecutionJob).where(
-            AutonomousExecutionJob.store_id == store.id,
-            AutonomousExecutionJob.activity_code == "AUT-11",
-        )
-    )
-    assert job is not None
-    assert job.status == "awaiting_task_completion"
-    assert job.linked_task_id is not None
-    # Inventory must NOT mutate upon assignment
-    db_session.refresh(bal)
-    assert bal.shelf_quantity == 1
-    assert bal.backroom_quantity == 30
+    try:
+        with SessionLocal() as setup_db:
+            _, store, mgr, whs, skus = _setup_store(setup_db)
+            sku = skus[0]
+            wh = whs[0]
 
-    # Replay desk.task_completed twice -> only 1 StockMovement
-    sim_now = simulated_clock_service.get_current_time(db_session, store.id)
-    event_replay_service.register_events(
-        db_session,
-        store_id=store.id,
-        events=[
-            {
-                "event_key": "ev-task-done-1",
-                "event_type": "desk.task_completed",
-                "scheduled_at": sim_now + timedelta(minutes=10),
-                "payload": {"task_id": str(job.linked_task_id)},
-            },
-            {
-                "event_key": "ev-task-done-1",
-                "event_type": "desk.task_completed",
-                "scheduled_at": sim_now + timedelta(minutes=10),
-                "payload": {"task_id": str(job.linked_task_id)},
-            },
-        ],
-    )
-    event_replay_service.replay_events(db_session, store_id=store.id)
-    db_session.refresh(job)
-    assert job.status == "queued"
-    assert job.lifecycle_stage == "execution"
+            # Set all other SKUs' shelf_quantity healthy so only sku[0] triggers AUT-11
+            for other in setup_db.scalars(
+                select(InventoryBalance).where(
+                    InventoryBalance.store_id == store.id,
+                    InventoryBalance.sku_id != sku.id,
+                )
+            ).all():
+                other.shelf_quantity = 20
 
-    worker = AutonomousWorkerService(worker_id="test-w1")
-    while worker.run_once(db_session, recover_leases=False) is not None:
-        pass
-    db_session.refresh(job)
-    assert job.status == "completed"
-    assert job.verification_evidence_json is not None
-    assert job.verification_evidence_json["verified"] is True
+            bal = setup_db.scalar(
+                select(InventoryBalance).where(
+                    InventoryBalance.store_id == store.id,
+                    InventoryBalance.warehouse_id == wh.id,
+                    InventoryBalance.sku_id == sku.id,
+                )
+            )
+            assert bal is not None
+            bal.shelf_quantity = 1
+            bal.backroom_quantity = 30
+            setup_db.commit()
+            store_id = store.id
+            wh_id = wh.id
+            sku_id = sku.id
+            mgr_id = mgr.id
+            mgr_role = mgr.role
 
-    mov_count = db_session.scalar(
-        select(func.count(StockMovement.id)).where(
-            StockMovement.store_id == store.id,
-            StockMovement.reference_id == job.idempotency_key,
-        )
-    )
-    assert mov_count == 1
-    assert job.verification_evidence_json["shelf_quantity"] == 20
+        svc = AutonomousExecutionService()
+        with SessionLocal() as scan_db:
+            store_row = scan_db.get(Store, store_id)
+            assert store_row is not None
+            scan = svc.scan_and_enqueue(
+                scan_db,
+                store=store_row,
+                trigger_type="manual",
+                activities=["AUT-11"],
+                idempotency_key="aut11-test",
+                actor_user_id=mgr_id,
+                actor_role=mgr_role,
+                process_inline=True,
+                commit=True,
+            )
+            assert scan.jobs_enqueued == 1
+
+        with SessionLocal() as check_db:
+            job = check_db.scalar(
+                select(AutonomousExecutionJob).where(
+                    AutonomousExecutionJob.store_id == store_id,
+                    AutonomousExecutionJob.activity_code == "AUT-11",
+                )
+            )
+            assert job is not None
+            assert job.status == "awaiting_task_completion"
+            assert job.linked_task_id is not None
+            job_id = job.id
+            job_idem = job.idempotency_key
+            linked_task_id = job.linked_task_id
+            # Inventory must NOT mutate upon assignment
+            bal_check = check_db.scalar(
+                select(InventoryBalance).where(
+                    InventoryBalance.store_id == store_id,
+                    InventoryBalance.warehouse_id == wh_id,
+                    InventoryBalance.sku_id == sku_id,
+                )
+            )
+            assert bal_check is not None
+            assert bal_check.shelf_quantity == 1
+            assert bal_check.backroom_quantity == 30
+
+            # Replay desk.task_completed twice -> only 1 StockMovement
+            sim_now = simulated_clock_service.get_current_time(check_db, store_id)
+            event_replay_service.register_events(
+                check_db,
+                store_id=store_id,
+                events=[
+                    {
+                        "event_key": "ev-task-done-1",
+                        "event_type": "desk.task_completed",
+                        "scheduled_at": sim_now + timedelta(minutes=10),
+                        "payload": {"task_id": str(linked_task_id)},
+                    },
+                    {
+                        "event_key": "ev-task-done-1",
+                        "event_type": "desk.task_completed",
+                        "scheduled_at": sim_now + timedelta(minutes=10),
+                        "payload": {"task_id": str(linked_task_id)},
+                    },
+                ],
+            )
+            event_replay_service.replay_events(check_db, store_id=store_id)
+            check_db.commit()
+
+        with SessionLocal() as verify_db:
+            job = verify_db.get(AutonomousExecutionJob, job_id)
+            assert job is not None
+            assert job.status == "queued"
+            assert job.lifecycle_stage == "execution"
+
+        worker = AutonomousWorkerService(worker_id="test-w1")
+        while True:
+            with SessionLocal() as w_db:
+                if worker.run_once(w_db, recover_leases=False) is None:
+                    break
+
+        with SessionLocal() as verify_db:
+            job = verify_db.get(AutonomousExecutionJob, job_id)
+            assert job is not None
+            assert job.status == "completed", f"{job.error_code}: {job.error_summary}"
+            assert job.verification_evidence_json is not None
+            assert job.verification_evidence_json["verified"] is True
+
+            mov_count = verify_db.scalar(
+                select(func.count(StockMovement.id)).where(
+                    StockMovement.store_id == store_id,
+                    StockMovement.reference_id == job_idem,
+                )
+            )
+            assert mov_count == 1
+            assert job.verification_evidence_json["shelf_quantity"] == 20
+    finally:
+        engine.dispose()
+        _truncate_test_database(test_database_url)
 
 
 def test_aut_13_before_aut_12_precedence_h_approval_and_fallback(db_session: Session) -> None:
@@ -303,126 +349,160 @@ def test_aut_13_before_aut_12_precedence_h_approval_and_fallback(db_session: Ses
     )
 
 
-def test_aut_22_complaint_replay_and_aut_30_notifications(db_session: Session) -> None:
-    _, store, _, _, _ = _setup_store(db_session)
-    sim_now = simulated_clock_service.get_current_time(db_session, store.id)
+def test_aut_22_complaint_replay_and_aut_30_notifications(
+    test_database_url: str | None,
+) -> None:
+    if not test_database_url:
+        pytest.skip("TEST_DATABASE_URL required")
+    engine = create_engine(
+        test_database_url, pool_pre_ping=True, pool_reset_on_return="rollback"
+    )
+    SessionLocal = sessionmaker(
+        bind=engine, autoflush=False, autocommit=False, expire_on_commit=False
+    )
+    try:
+        with SessionLocal() as setup_db:
+            _, store, _, _, _ = _setup_store(setup_db)
+            store_id = store.id
+            sim_now = simulated_clock_service.get_current_time(setup_db, store_id)
 
-    # AUT-22 via desk.customer_complaint replay
-    event_replay_service.register_events(
-        db_session,
-        store_id=store.id,
-        events=[
-            {
-                "event_key": "cmp-ev-1",
-                "event_type": "desk.customer_complaint",
-                "scheduled_at": sim_now + timedelta(minutes=1),
-                "payload": {
-                    "complaint_ref": "CMP-001",
-                    "category": "product_quality",
-                    "description": "Spoiled milk carton",
-                    "severity": "critical",
-                },
-            },
-            {
-                "event_key": "cmp-ev-1",
-                "event_type": "desk.customer_complaint",
-                "scheduled_at": sim_now + timedelta(minutes=1),
-                "payload": {
-                    "complaint_ref": "CMP-001",
-                    "category": "product_quality",
-                    "description": "Spoiled milk carton",
-                    "severity": "critical",
-                },
-            },
-        ],
-    )
-    event_replay_service.replay_events(db_session, store_id=store.id)
-    worker = AutonomousWorkerService(worker_id="test-w-22")
-    processed_22: list[AutonomousExecutionJob] = []
-    while True:
-        item = worker.run_once(db_session, recover_leases=False)
-        if item is None:
-            break
-        processed_22.append(item)
-    assert any(j.activity_code == "AUT-22" and j.status == "completed" for j in processed_22)
-    ticket_cnt = db_session.scalar(
-        select(func.count(ServiceTicket.id)).where(
-            ServiceTicket.store_id == store.id,
-            ServiceTicket.title.contains("CMP-001"),
-        )
-    )
-    assert ticket_cnt == 1
-
-    # AUT-30 overdue task reminder -> escalation
-    from app.models.employee import Employee
-
-    sim_now = simulated_clock_service.get_current_time(db_session, store.id)
-
-    emp_id = db_session.scalar(
-        select(Employee.id)
-        .where(Employee.store_id == store.id, Employee.is_active.is_(True))
-        .limit(1)
-    )
-    task = OperationalTask(
-        store_id=store.id,
-        task_ref="TASK-OVERDUE-1",
-        title="Audit freezer temp",
-        description="Overdue check",
-        assigned_employee_id=emp_id,
-        priority="high",
-        status="open",
-        due_at=sim_now - timedelta(minutes=45),
-        created_at=sim_now - timedelta(hours=2),
-        updated_at=sim_now - timedelta(hours=2),
-    )
-    db_session.add(task)
-    db_session.flush()
-
-    svc = AutonomousExecutionService()
-    svc.scan_and_enqueue(
-        db_session,
-        store=store,
-        trigger_type="scheduled",
-        activities=["AUT-30"],
-        idempotency_key="aut30-rem",
-        process_inline=True,
-        commit=False,
-    )
-    notifs = list(
-        db_session.scalars(
-            select(SimulatedNotification).where(SimulatedNotification.task_id == task.id)
-        ).all()
-    )
-    assert len(notifs) == 1
-    assert notifs[0].notification_type == "reminder"
-    assert notifs[0].recipient_type == "employee"
-
-    # Advance simulated clock past escalation SLA -> escalates to manager
-    simulated_clock_service.advance_clock(
-        db_session,
-        store_id=store.id,
-        target_time=sim_now + timedelta(minutes=150),
-    )
-    svc.scan_and_enqueue(
-        db_session,
-        store=store,
-        trigger_type="scheduled",
-        activities=["AUT-30"],
-        idempotency_key="aut30-esc",
-        process_inline=True,
-        commit=False,
-    )
-    db_session.refresh(task)
-    assert task.escalation_level == 1
-    assert task.escalated_at is not None
-    assert task.status == "open"
-    esc_notifs = list(
-        db_session.scalars(
-            select(SimulatedNotification).where(
-                SimulatedNotification.task_id == task.id,
-                SimulatedNotification.notification_type == "escalation",
+            # AUT-22 via desk.customer_complaint replay
+            event_replay_service.register_events(
+                setup_db,
+                store_id=store_id,
+                events=[
+                    {
+                        "event_key": "cmp-ev-1",
+                        "event_type": "desk.customer_complaint",
+                        "scheduled_at": sim_now + timedelta(minutes=1),
+                        "payload": {
+                            "complaint_ref": "CMP-001",
+                            "category": "product_quality",
+                            "description": "Spoiled milk carton",
+                            "severity": "critical",
+                        },
+                    },
+                    {
+                        "event_key": "cmp-ev-1",
+                        "event_type": "desk.customer_complaint",
+                        "scheduled_at": sim_now + timedelta(minutes=1),
+                        "payload": {
+                            "complaint_ref": "CMP-001",
+                            "category": "product_quality",
+                            "description": "Spoiled milk carton",
+                            "severity": "critical",
+                        },
+                    },
+                ],
             )
-        ).all()
-    )
-    assert len(esc_notifs) == 1
-    assert esc_notifs[0].recipient_type == "manager"
+            event_replay_service.replay_events(setup_db, store_id=store_id)
+            setup_db.commit()
+
+        worker = AutonomousWorkerService(worker_id="test-w-22")
+        processed_22_statuses: list[tuple[str, str]] = []
+        while True:
+            with SessionLocal() as w_db:
+                item = worker.run_once(w_db, recover_leases=False)
+                if item is None:
+                    break
+                processed_22_statuses.append((item.activity_code, item.status))
+        assert ("AUT-22", "completed") in processed_22_statuses
+
+        from app.models.employee import Employee
+
+        with SessionLocal() as setup_30_db:
+            ticket_cnt = setup_30_db.scalar(
+                select(func.count(ServiceTicket.id)).where(
+                    ServiceTicket.store_id == store_id,
+                    ServiceTicket.title.contains("CMP-001"),
+                )
+            )
+            assert ticket_cnt == 1
+
+            # AUT-30 overdue task reminder -> escalation
+            sim_now = simulated_clock_service.get_current_time(setup_30_db, store_id)
+            emp_id = setup_30_db.scalar(
+                select(Employee.id)
+                .where(Employee.store_id == store_id, Employee.is_active.is_(True))
+                .limit(1)
+            )
+            task = OperationalTask(
+                store_id=store_id,
+                task_ref="TASK-OVERDUE-1",
+                title="Audit freezer temp",
+                description="Overdue check",
+                assigned_employee_id=emp_id,
+                priority="high",
+                status="open",
+                due_at=sim_now - timedelta(minutes=45),
+                created_at=sim_now - timedelta(hours=2),
+                updated_at=sim_now - timedelta(hours=2),
+            )
+            setup_30_db.add(task)
+            setup_30_db.commit()
+            task_id = task.id
+
+        svc = AutonomousExecutionService()
+        with SessionLocal() as rem_db:
+            store_row = rem_db.get(Store, store_id)
+            assert store_row is not None
+            svc.scan_and_enqueue(
+                rem_db,
+                store=store_row,
+                trigger_type="scheduled",
+                activities=["AUT-30"],
+                idempotency_key="aut30-rem",
+                process_inline=True,
+                commit=True,
+            )
+
+        with SessionLocal() as adv_db:
+            notifs = list(
+                adv_db.scalars(
+                    select(SimulatedNotification).where(SimulatedNotification.task_id == task_id)
+                ).all()
+            )
+            assert len(notifs) == 1
+            assert notifs[0].notification_type == "reminder"
+            assert notifs[0].recipient_type == "employee"
+
+            # Advance simulated clock past escalation SLA -> escalates to manager
+            simulated_clock_service.advance_clock(
+                adv_db,
+                store_id=store_id,
+                target_time=sim_now + timedelta(minutes=150),
+            )
+            adv_db.commit()
+
+        with SessionLocal() as esc_db:
+            store_row = esc_db.get(Store, store_id)
+            assert store_row is not None
+            svc.scan_and_enqueue(
+                esc_db,
+                store=store_row,
+                trigger_type="scheduled",
+                activities=["AUT-30"],
+                idempotency_key="aut30-esc",
+                process_inline=True,
+                commit=True,
+            )
+
+        with SessionLocal() as verify_db:
+            task_row = verify_db.get(OperationalTask, task_id)
+            assert task_row is not None
+            assert task_row.escalation_level == 1
+            assert task_row.escalated_at is not None
+            assert task_row.status == "open"
+            esc_notifs = list(
+                verify_db.scalars(
+                    select(SimulatedNotification).where(
+                        SimulatedNotification.task_id == task_id,
+                        SimulatedNotification.notification_type == "escalation",
+                    )
+                ).all()
+            )
+            assert len(esc_notifs) == 1
+            assert esc_notifs[0].recipient_type == "manager"
+    finally:
+        engine.dispose()
+        _truncate_test_database(test_database_url)

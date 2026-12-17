@@ -17,6 +17,7 @@ from app.adapters.exceptions import (
 )
 from app.core.config import Settings, get_settings
 from app.core.deps import AuthenticatedContext
+from app.db import security_context
 from app.models.monitoring import MonitoringFinding, MonitoringRun, MonitoringState
 from app.models.store import Store
 from app.repositories.monitoring_repository import MonitoringRepository
@@ -500,17 +501,23 @@ class MonitoringService:
             actor_role = ctx.user.role
         else:
             if not self.verify_schedule_token(schedule_token):
-                self._audit_denied(
+                security_context.record_preauth_security_event(
                     db,
-                    organization_id=organization_id,
-                    store_id=store_id,
-                    actor_user_id=None,
-                    actor_role="system_scheduler",
-                    action="monitoring.scheduled_run",
+                    event_type="auth.scheduled_token_denied",
+                    outcome="denied",
+                    target_id="monitoring.scheduled_run",
                     reason="invalid_schedule_token",
                 )
+                db.commit()
                 raise MonitoringForbiddenError("Invalid or missing monitoring schedule token.")
             self._check_schedule_allowlists(organization_id=organization_id, store_id=store_id)
+            security_context.set_security_context(
+                db,
+                organization_id=organization_id,
+                store_id=store_id,
+                actor_role="system_scheduler",
+                scope_mode="store",
+            )
             actor_role = "system_scheduler"
 
         store = db.scalar(
