@@ -1,8 +1,10 @@
 """Centralized Capability Execution Service integrating Registry, PolicyEngine, and Adapters."""
 
+import hashlib
 import json
 import uuid
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Literal
 
 import jsonschema
@@ -12,15 +14,18 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.adapters.mcp import get_mcp_transport
 from app.adapters.mcp.base import MCPConnectionParams
+from app.adapters.simulated.erp_adapter import SimulatedERPAdapter
 from app.adapters.simulated.pos_adapter import SimulatedPOSAdapter
 from app.adapters.simulated.task_desk_adapter import SimulatedTaskServiceDeskAdapter
 from app.adapters.simulated.wms_adapter import SimulatedWMSAdapter
 from app.core.config import Settings, get_settings
 from app.core.deps import AuthenticatedContext
 from app.models.capability import CapabilityDefinition
+from app.models.h_approval_request import HApprovalRequest
 from app.models.mcp_server import MCPServer
 from app.models.mcp_tool import MCPTool
 from app.models.session import UserSession
+from app.models.sku import SKU
 from app.models.user import User
 from app.models.wms import InventoryBalance
 from app.schemas.capability import CapabilityDefinitionRead, CapabilityVersionRead
@@ -150,6 +155,7 @@ class CapabilityExecutionService:
         idempotency_key: str | None = None,
         confirmed_by_user: bool = False,
         evaluated_at_utc: datetime | None = None,
+        approved_h_approval_id: uuid.UUID | None = None,
     ) -> CapabilityExecutionResult:
         """Resolve, validate, evaluate policy, enforce decision, execute, and verify output."""
         args = dict(arguments or {})
@@ -203,47 +209,81 @@ class CapabilityExecutionService:
                 constraints=decision.constraints,
             )
 
+        approved_record: HApprovalRequest | None = None
         if decision.outcome == "REQUIRE_APPROVAL":
-            if store_id is None:
+            if approved_h_approval_id is not None:
+                approved_record = self.db.get(HApprovalRequest, approved_h_approval_id)
+                binding_ok = (
+                    approved_record is not None
+                    and approved_record.organization_id == organization_id
+                    and approved_record.store_id == store_id
+                    and approved_record.approval_status == "approved"
+                    and approved_record.capability_definition_id == def_read.id
+                    and (
+                        approved_record.capability_version_id is None
+                        or approved_record.capability_version_id == ver_read.id
+                    )
+                    and (
+                        approved_record.canonical_arguments_hash is None
+                        or approved_record.canonical_arguments_hash
+                        == req.canonical_arguments_hash
+                    )
+                )
+                if not binding_ok:
+                    return CapabilityExecutionResult(
+                        status="denied",
+                        outcome="DENY",
+                        capability_key=capability_key,
+                        capability_definition_id=def_read.id,
+                        capability_version_id=ver_read.id,
+                        policy_evaluation_id=eval_log.id,
+                        h_approval_request_id=approved_h_approval_id,
+                        reason_code="H_APPROVAL_INVALIDATED",
+                        explanation=(
+                            "Bound H-approval request is invalid, unapproved, or drifted."
+                        ),
+                    )
+            else:
+                if store_id is None:
+                    return CapabilityExecutionResult(
+                        status="denied",
+                        outcome="DENY",
+                        capability_key=capability_key,
+                        capability_definition_id=def_read.id,
+                        capability_version_id=ver_read.id,
+                        policy_evaluation_id=eval_log.id,
+                        reason_code="SCOPE_OR_CONTEXT_VIOLATION",
+                        explanation="H-approval requests require a store_id.",
+                    )
+                idem = idempotency_key or f"cap:{def_read.id}:{uuid.uuid4()}"
+                approval = self._h_approval.create_approval_request(
+                    self.db,
+                    organization_id=organization_id,
+                    store_id=store_id,
+                    activity_code=capability_key[:32],
+                    source_channel=channel,
+                    target_type="capability_invocation",
+                    target_id=def_read.id,
+                    requested_by_user_id=actor_user_id,
+                    payload=args,
+                    idempotency_key=idem,
+                    capability_definition_id=def_read.id,
+                    capability_version_id=ver_read.id,
+                    canonical_arguments_hash=req.canonical_arguments_hash,
+                    policy_evaluation_id=eval_log.id,
+                )
                 return CapabilityExecutionResult(
-                    status="denied",
-                    outcome="DENY",
+                    status="awaiting_h_approval",
+                    outcome="REQUIRE_APPROVAL",
                     capability_key=capability_key,
                     capability_definition_id=def_read.id,
                     capability_version_id=ver_read.id,
                     policy_evaluation_id=eval_log.id,
-                    reason_code="SCOPE_OR_CONTEXT_VIOLATION",
-                    explanation="H-approval requests require a store_id.",
+                    h_approval_request_id=approval.id,
+                    reason_code=decision.reason_code,
+                    explanation=decision.explanation,
+                    constraints=decision.constraints,
                 )
-            idem = idempotency_key or f"cap:{def_read.id}:{uuid.uuid4()}"
-            approval = self._h_approval.create_approval_request(
-                self.db,
-                organization_id=organization_id,
-                store_id=store_id,
-                activity_code=capability_key[:32],
-                source_channel=channel,
-                target_type="capability_invocation",
-                target_id=def_read.id,
-                requested_by_user_id=actor_user_id,
-                payload=args,
-                idempotency_key=idem,
-                capability_definition_id=def_read.id,
-                capability_version_id=ver_read.id,
-                canonical_arguments_hash=req.canonical_arguments_hash,
-                policy_evaluation_id=eval_log.id,
-            )
-            return CapabilityExecutionResult(
-                status="awaiting_h_approval",
-                outcome="REQUIRE_APPROVAL",
-                capability_key=capability_key,
-                capability_definition_id=def_read.id,
-                capability_version_id=ver_read.id,
-                policy_evaluation_id=eval_log.id,
-                h_approval_request_id=approval.id,
-                reason_code=decision.reason_code,
-                explanation=decision.explanation,
-                constraints=decision.constraints,
-            )
 
         if decision.outcome == "ALLOW_WITH_CONSTRAINTS":
             blocked = self._enforce_pre_execution_constraints(
@@ -321,6 +361,12 @@ class CapabilityExecutionService:
             organization_id=def_read.organization_id,
             store_id=def_read.store_id,
         )
+        if approved_record is not None:
+            now_utc = datetime.now(UTC)
+            approved_record.execution_status = "completed"
+            approved_record.executed_at = now_utc
+            approved_record.updated_at = now_utc
+            approved_record.decision_evidence_json = {"output": output}
         audit_service.record_event(
             self.db,
             event_type="capability.executed",
@@ -521,9 +567,15 @@ class CapabilityExecutionService:
         if capability_key == "internal.task_desk.create_ticket":
             desk = SimulatedTaskServiceDeskAdapter(self.db)
             now = simulated_clock_service.get_current_time(self.db, store_id)
+            raw_ref = idempotency_key or f"TKT-{uuid.uuid4().hex[:8]}"
+            ticket_ref = (
+                raw_ref
+                if len(raw_ref) <= 64
+                else hashlib.sha256(raw_ref.encode("utf-8")).hexdigest()[:64]
+            )
             ticket = desk.create_ticket(
                 store_id=store_id,
-                ticket_ref=idempotency_key or f"TKT-{uuid.uuid4().hex[:8]}",
+                ticket_ref=ticket_ref,
                 title=str(args["title"]),
                 priority=str(args.get("priority", "medium")),
                 assigned_queue=str(args.get("assigned_queue", "store_operations")),
@@ -543,6 +595,34 @@ class CapabilityExecutionService:
                 "total_sales": float(first.get("net_sales", 0.0)),
                 "target_sales": float(first.get("target_sales", 0.0)),
                 "shortfall_pct": float(first.get("shortfall_pct", 0.0)),
+            }
+
+        if capability_key == "internal.erp.create_purchase_order":
+            erp = SimulatedERPAdapter(self.db)
+            sku_uuid = uuid.UUID(str(args["sku_id"]))
+            sup_uuid = uuid.UUID(str(args["supplier_id"]))
+            qty = int(args["quantity"])
+            sku_row = self.db.get(SKU, sku_uuid)
+            unit_cost = sku_row.unit_price if sku_row is not None else Decimal("1.00")
+            now = simulated_clock_service.get_current_time(self.db, store_id)
+            raw_po = idempotency_key or f"PO-{uuid.uuid4().hex[:12]}"
+            po_num = (
+                raw_po
+                if len(raw_po) <= 64
+                else hashlib.sha256(raw_po.encode("utf-8")).hexdigest()[:64]
+            )
+            po = erp.create_purchase_order(
+                store_id=store_id,
+                po_number=po_num,
+                supplier_id=sup_uuid,
+                sku_id=sku_uuid,
+                ordered_quantity=qty,
+                unit_cost=unit_cost,
+                expected_delivery_at=now + timedelta(days=2),
+            )
+            return {
+                "po_id": str(po.get("id", "")),
+                "po_number": str(po.get("po_number", "")),
             }
 
         raise CapabilityExecutionError(

@@ -5,6 +5,7 @@ import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -196,6 +197,96 @@ def worker_recover_expired_leases(
         {"now": now, "backoff": backoff_base_seconds, "limit": limit},
     ).one()
     return int(row[0]), int(row[1]), int(row[2]), int(row[3])
+
+
+def worker_claim_next_workflow_step(
+    db: Session,
+    *,
+    worker_id: str,
+    lease_seconds: int = 120,
+    now: datetime | None = None,
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, uuid.UUID] | None:
+    """Atomically claim next queued workflow step via constrained SECURITY DEFINER function."""
+    row = db.execute(
+        text(
+            "SELECT step_id, workflow_execution_id, organization_id, store_id "
+            "FROM security_ctx.worker_claim_next_workflow_step(:worker_id, :lease_seconds, :now)"
+        ),
+        {"worker_id": worker_id, "lease_seconds": lease_seconds, "now": now},
+    ).first()
+    if row is None:
+        return None
+    return row[0], row[1], row[2], row[3]
+
+
+def worker_recover_expired_workflow_leases(
+    db: Session,
+    *,
+    now: datetime | None = None,
+    backoff_base_seconds: int = 15,
+    limit: int = 50,
+) -> tuple[int, int, int]:
+    """Recover expired workflow step leases via constrained SECURITY DEFINER function."""
+    row = db.execute(
+        text(
+            "SELECT requeued_count, failed_count, reconciliation_count "
+            "FROM security_ctx.worker_recover_expired_workflow_leases(:now, :backoff, :limit)"
+        ),
+        {"now": now, "backoff": backoff_base_seconds, "limit": limit},
+    ).one()
+    return int(row[0]), int(row[1]), int(row[2])
+
+
+@dataclass(frozen=True)
+class ClaimedScheduledTrigger:
+    """Due scheduled workflow trigger claimed atomically by security_ctx."""
+
+    trigger_id: uuid.UUID
+    organization_id: uuid.UUID
+    store_id: uuid.UUID | None
+    activity_definition_id: uuid.UUID
+    workflow_definition_id: uuid.UUID | None
+    schedule_cron: str
+    schedule_clock_mode: str
+    cooldown_seconds: int
+    last_fired_at: datetime | None
+    previous_next_fire_at: datetime | None
+    default_input_json: dict[str, Any]
+
+
+def scheduler_claim_due_triggers(
+    db: Session,
+    *,
+    now: datetime | None = None,
+    limit: int = 20,
+    claim_lease_seconds: int = 60,
+) -> list[ClaimedScheduledTrigger]:
+    """Atomically claim due scheduled workflow triggers via SECURITY DEFINER."""
+    rows = db.execute(
+        text(
+            "SELECT trigger_id, organization_id, store_id, activity_definition_id, "
+            "workflow_definition_id, schedule_cron, schedule_clock_mode, cooldown_seconds, "
+            "last_fired_at, previous_next_fire_at, default_input_json "
+            "FROM security_ctx.scheduler_claim_due_triggers(:now, :limit, :lease)"
+        ),
+        {"now": now, "limit": limit, "lease": claim_lease_seconds},
+    ).all()
+    return [
+        ClaimedScheduledTrigger(
+            trigger_id=row[0],
+            organization_id=row[1],
+            store_id=row[2],
+            activity_definition_id=row[3],
+            workflow_definition_id=row[4],
+            schedule_cron=str(row[5]),
+            schedule_clock_mode=str(row[6]),
+            cooldown_seconds=int(row[7]),
+            last_fired_at=row[8],
+            previous_next_fire_at=row[9],
+            default_input_json=dict(row[10] or {}),
+        )
+        for row in rows
+    ]
 
 
 def record_preauth_security_event(

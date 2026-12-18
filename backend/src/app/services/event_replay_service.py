@@ -179,6 +179,26 @@ def replay_events(
                     "is_out_of_order": is_ooo,
                 },
             )
+            if org_id is not None:
+                try:
+                    from app.services.workflow_event_dispatcher import WorkflowEventDispatcher
+
+                    with db.begin_nested():
+                        WorkflowEventDispatcher(db).dispatch_event(
+                            organization_id=org_id,
+                            store_id=store_id,
+                            event_type="simulation.event_replayed",
+                            source_event_id=str(ev.id),
+                            payload={
+                                "event_id": str(ev.id),
+                                "event_key": ev.event_key,
+                                "simulated_event_type": ev.event_type,
+                                "is_out_of_order": is_ooo,
+                            },
+                            occurred_at=ev.processed_at,
+                        )
+                except Exception:
+                    pass
         except Exception as exc:
             # SAVEPOINT rolled back automatically; mark event failed in outer transaction
             ev.status = "failed"

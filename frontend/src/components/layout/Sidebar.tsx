@@ -9,6 +9,7 @@ import {
   Server,
   Store,
   Users,
+  Workflow,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 
@@ -18,6 +19,7 @@ const NAV_ITEMS = [
   { to: "/approvals", label: "Approvals", icon: CheckSquare, adminOnly: false },
   { to: "/tasks", label: "Tasks & Execution", icon: ClipboardList, adminOnly: false },
   { to: "/monitoring", label: "Monitoring", icon: Activity, adminOnly: false },
+  { to: "/activity-builder", label: "Activity Builder", icon: Workflow, adminOnly: false },
   { to: "/audit-logs", label: "Audit Logs", icon: ScrollText, adminOnly: false },
   { to: "/mcp", label: "MCP Governance", icon: Server, adminOnly: true },
   { to: "/users", label: "User Management", icon: Users, adminOnly: true },

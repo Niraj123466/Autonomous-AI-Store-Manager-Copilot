@@ -21,6 +21,7 @@ from app.models.erp import PurchaseRequisition
 from app.models.h_approval_request import HApprovalRequest
 from app.models.policy_record import PolicyRecord
 from app.models.wms import TransferRequest
+from app.models.workflow import WorkflowExecution, WorkflowExecutionStep
 from app.repositories.h_approval_repository import HApprovalRepository
 from app.schemas.capability import compute_canonical_arguments_hash
 from app.schemas.policy import PolicyActorContext, PolicyChannel, PolicyScopeContext
@@ -32,6 +33,7 @@ from app.services.capability_registry_service import (
 from app.services.copilot_tool_executor import CopilotToolExecutor
 from app.services.policy_context_builder import PolicyContextBuilder
 from app.services.policy_engine import PolicyEngine
+from app.services.workflow_dag_advancer import WorkflowDAGAdvancer
 
 
 class HApprovalService:
@@ -201,6 +203,9 @@ class HApprovalService:
         self._sync_linked_proposal_status(
             db, approval.id, "rejected", evidence={"invalidation_reason": reason}
         )
+        self._sync_linked_workflow_step_status(
+            db, approval.id, "invalidated", reason=reason
+        )
         audit_service.record_event(
             db,
             event_type="h_approval.invalidated",
@@ -313,6 +318,7 @@ class HApprovalService:
                 approval.updated_at = now
                 self._sync_linked_proposal_status(db, approval.id, "expired")
                 self._sync_linked_execution_job_status(db, approval.id, "expired")
+                self._sync_linked_workflow_step_status(db, approval.id, "expired")
                 db.commit()
                 raise HApprovalConflictError("H-approval request has expired.")
 
@@ -357,7 +363,13 @@ class HApprovalService:
             )
 
         # Background-originated H-approvals transition linked AutonomousExecutionJob
-        # from awaiting_h_approval -> queued (unleased) for worker claiming.
+        # or WorkflowExecutionStep from awaiting_approval -> queued for worker claiming.
+        if approval.workflow_execution_step_id is not None:
+            self._sync_linked_workflow_step_status(db, approval.id, "queued")
+            db.commit()
+            db.refresh(approval)
+            return approval, approval.execution_status == "completed"
+
         if approval.source_channel == "autonomous_execution":
             self._sync_linked_execution_job_status(db, approval.id, "queued")
             db.commit()
@@ -480,6 +492,7 @@ class HApprovalService:
 
         self._sync_linked_proposal_status(db, approval.id, "rejected", reason=reason)
         self._sync_linked_execution_job_status(db, approval.id, "rejected", reason=reason)
+        self._sync_linked_workflow_step_status(db, approval.id, "rejected", reason=reason)
         audit_service.record_event(
             db,
             event_type="copilot.h_approval.rejected",
@@ -549,6 +562,45 @@ class HApprovalService:
             job.error_code = f"H_APPROVAL_{new_status.upper()}"
             job.error_summary = reason or f"H-approval request {new_status}."
             job.updated_at = datetime.now(UTC)
+
+    @staticmethod
+    def _sync_linked_workflow_step_status(
+        db: Session,
+        approval_id: uuid.UUID,
+        new_status: str,
+        *,
+        reason: str | None = None,
+    ) -> None:
+        step = db.scalar(
+            select(WorkflowExecutionStep).where(
+                WorkflowExecutionStep.h_approval_request_id == approval_id
+            )
+        )
+        if step is None:
+            return
+        now = datetime.now(UTC)
+        if new_status == "queued":
+            if step.status == "awaiting_approval":
+                step.status = "queued"
+                step.lease_owner = None
+                step.lease_expires_at = None
+                step.next_retry_at = None
+                step.updated_at = now
+                exe = db.get(WorkflowExecution, step.workflow_execution_id)
+                if exe is not None and exe.status == "awaiting_approval":
+                    exe.status = "running"
+                    exe.updated_at = now
+            return
+        if new_status in {"rejected", "expired", "invalidated"} and (
+            step.status == "awaiting_approval"
+        ):
+            step.status = "failed"
+            step.error_code = f"H_APPROVAL_{new_status.upper()}"
+            step.error_summary = reason or f"H-approval request {new_status}."
+            step.completed_at = now
+            step.updated_at = now
+            db.flush()
+            WorkflowDAGAdvancer(db).advance(step.workflow_execution_id)
 
     @staticmethod
     def _audit_denied(

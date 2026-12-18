@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter
 
+from app.api.v1.activities import router as activities_router
 from app.api.v1.admin_users import router as admin_users_router
 from app.api.v1.audit_logs import router as audit_logs_router
 from app.api.v1.auth import router as auth_router
@@ -18,6 +19,7 @@ from app.api.v1.simulated.task_desk import router as sim_task_desk_router
 from app.api.v1.simulated.wms import router as sim_wms_router
 from app.api.v1.stores import router as stores_router
 from app.api.v1.users import router as users_router
+from app.api.v1.workflows import router as workflows_router
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(auth_router)
@@ -36,3 +38,5 @@ api_router.include_router(memory_router)
 api_router.include_router(copilot_router)
 api_router.include_router(monitoring_router)
 api_router.include_router(executions_router)
+api_router.include_router(workflows_router)
+api_router.include_router(activities_router)

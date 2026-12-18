@@ -32,6 +32,13 @@ from app.models.task_desk import (
 from app.models.user import User
 from app.models.warehouse import Warehouse
 from app.models.wms import InventoryBalance, StockMovement, TransferRequest
+from app.models.workflow import (
+    GeneratedArtifact,
+    WorkflowDefinition,
+    WorkflowExecution,
+    WorkflowExecutionStep,
+    WorkflowTrigger,
+)
 
 __all__ = [
     "ActionProposal",
@@ -49,6 +56,7 @@ __all__ = [
     "Employee",
     "EmployeeAvailability",
     "EmployeeShift",
+    "GeneratedArtifact",
     "HApprovalRequest",
     "InventoryBalance",
     "MCPServer",
@@ -82,4 +90,8 @@ __all__ = [
     "User",
     "UserSession",
     "Warehouse",
+    "WorkflowDefinition",
+    "WorkflowExecution",
+    "WorkflowExecutionStep",
+    "WorkflowTrigger",
 ]

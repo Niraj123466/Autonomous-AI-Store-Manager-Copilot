@@ -297,7 +297,7 @@ class MonitoringService:
                 if res.status == "completed":
                     completed_count += 1
                     for det in res.detections:
-                        _, action = self._repo.upsert_active_finding(
+                        finding, action = self._repo.upsert_active_finding(
                             db,
                             organization_id=store.organization_id,
                             store_id=store.id,
@@ -307,6 +307,28 @@ class MonitoringService:
                         )
                         if action == "created":
                             act_created += 1
+                            try:
+                                from app.services.workflow_event_dispatcher import (
+                                    WorkflowEventDispatcher,
+                                )
+
+                                with db.begin_nested():
+                                    WorkflowEventDispatcher(db).dispatch_event(
+                                        organization_id=store.organization_id,
+                                        store_id=store.id,
+                                        event_type="monitoring.finding.created",
+                                        source_event_id=str(finding.id),
+                                        payload={
+                                            "finding_id": str(finding.id),
+                                            "activity_id": act,
+                                            "severity": finding.severity,
+                                            "dedup_key": finding.dedup_key,
+                                            "title": finding.title,
+                                        },
+                                        occurred_at=sim_now,
+                                    )
+                            except Exception:
+                                pass
                         elif action == "updated":
                             act_updated += 1
 

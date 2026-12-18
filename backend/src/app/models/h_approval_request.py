@@ -15,7 +15,7 @@ from sqlalchemy import (
     func,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
 
@@ -51,6 +51,11 @@ class HApprovalRequest(Base):
             "store_id",
             "approval_status",
             "execution_status",
+        ),
+        Index(
+            "ix_h_approvals_wf_step",
+            "workflow_execution_step_id",
+            postgresql_where="workflow_execution_step_id IS NOT NULL",
         ),
     )
 
@@ -89,6 +94,11 @@ class HApprovalRequest(Base):
         ForeignKey("policy_evaluation_logs.id", ondelete="SET NULL"),
         nullable=True,
     )
+    workflow_execution_step_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("workflow_execution_steps.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
     approval_status: Mapped[str] = mapped_column(
         String(32), nullable=False, default="pending", server_default="pending"
@@ -111,5 +121,10 @@ class HApprovalRequest(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now()
+    )
+
+    workflow_execution_step = relationship(
+        "WorkflowExecutionStep",
+        foreign_keys=[workflow_execution_step_id],
     )
 

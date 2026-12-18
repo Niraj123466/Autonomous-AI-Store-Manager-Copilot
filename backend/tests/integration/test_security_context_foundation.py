@@ -219,7 +219,8 @@ def test_security_definer_metadata_and_no_rls_enabled(db_session: Session) -> No
         assert is_secdef is True
         assert any(str(c).startswith("search_path=") for c in (proconfig or []))
 
-    # Confirm RLS is enabled & forced on all 45 tenant-scoped public tables (40 Phase 1 + 5 Phase 2)
+    # Confirm RLS is enabled & forced on all 50 tenant-scoped public tables
+    # (40 Phase 1 + 5 Phase 2 + 5 Phase 3)
     rls_tables = set(
         db_session.execute(
             text(
@@ -231,7 +232,7 @@ def test_security_definer_metadata_and_no_rls_enabled(db_session: Session) -> No
         .scalars()
         .all()
     )
-    assert len(rls_tables) == 45
+    assert len(rls_tables) == 50
     assert {
         "activity_definitions",
         "activity_versions",
