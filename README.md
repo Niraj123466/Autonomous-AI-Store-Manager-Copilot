@@ -35,8 +35,11 @@ flowchart LR
   Copilot --> MCP["MCPToolService (Streamable HTTP + SSRF/Fernet)"]
   Copilot --> Exec["CopilotToolExecutor & HApprovalService"]
   API --> Mon["MonitoringService (MON-01, 05, 07, 09, 10)"]
-  API --> Auto["AutonomousExecutionService & Worker CLI"]
-  API --> WF["Workflow Engine (Validator, DAG, Triggers, NL Builder)"]
+  API --> Auto["AutonomousExecutionService"]
+  Worker["AutonomousWorkerService CLI (SIGTERM + Recovery)"] -->|"SKIP LOCKED"| DB
+  Worker --> WF["Workflow Engine (Validator, DAG, Scheduler, NL Builder)"]
+  Worker --> Auto
+  API --> WF
   API --> AnaSvc["AnalyticsService (Curated Views)"]
   Mon -->|"monitoring.finding.created"| WF
   WF --> CES["CapabilityExecutionService & PolicyEngine"]
@@ -63,7 +66,8 @@ flowchart LR
   - **Ticket-Based Analytics Isolation (`0012`, `AnalyticsService`)**: `AnalyticsService` issues single-use, short-lived `analytics_tickets` and executes queries over curated `analytics.*` `security_invoker` views on the dedicated `analytics_readonly` pool (fail-closed if `ANALYTICS_DATABASE_URL` is unset or reuses runtime/migration credentials).
   - **Activity Definitions (`0013`)**: `activity_definitions` and `activity_versions` catalog the 10 seeded legacy `MON-*` and `AUT-*` activities.
 - **AI & Orchestration Layer (`copilot_*.py`)**: 5-intent LangGraph workflow (`information_retrieval`, `analysis`, `planning`, `action`, `out_of_domain`) with structural read/write tool separation, prompt-injection boundaries (`<untrusted_data>`), and `GeminiLLMProvider` (`gemini-3.5-flash-lite`) / `MockLLMProvider`.
-- **Execution, Approval & Persistence (`monitoring_*.py`, `autonomous_*.py`, `h_approval_service.py`)**: `[A]`-type actions execute within policy after confirmation; `[H]`-type actions (`AUT-12`, `AUT-13`) require formal approval on `/approvals` before mutating simulated ERP/WMS state; the PostgreSQL-backed worker (`run-execution-worker`) claims jobs via `security_ctx.worker_claim_next_job` while preserving `lifecycle_stage` (`0014`), and all operations write to append-only `audit_logs`.
+- **Execution, Approval & Persistence (`monitoring_*.py`, `autonomous_*.py`, `h_approval_service.py`)**: `[A]`-type actions execute within policy after confirmation; `[H]`-type actions (`AUT-12`, `AUT-13`) require formal approval on `/approvals` before mutating simulated ERP/WMS state; the PostgreSQL-backed worker (`run-execution-worker`) handles graceful `SIGTERM`/`SIGINT` shutdown, rollback-and-retry recovery, and claims jobs via `security_ctx.worker_claim_next_job` while preserving `lifecycle_stage` (`0014`), and all operations write to append-only `audit_logs`.
+- **Startup Configuration Validation (`backend/src/app/core/config.py`, `main.py`)**: `Settings.validate_startup()` validates PostgreSQL URL separation (`analytics_readonly` cannot reuse runtime/migration credentials) and enforces a non-default 32+ character `JWT_SECRET_KEY` and `ANALYTICS_DATABASE_URL` when `APP_ENV=production`.
 
 ---
 
@@ -182,14 +186,14 @@ docker compose logs -f backend worker
 ```
 
 > [!NOTE]
-> `docker compose` automatically runs `alembic upgrade head` via the `migrate` service before `backend` and `worker` start. Stop with `docker compose down` (add `-v` only if you explicitly want to delete the `postgres_data` volume).
+> `docker compose` automatically runs `alembic upgrade head` via the `migrate` service before `backend` and `worker` start. If PostgreSQL is already running locally on port `5432`, set `POSTGRES_PORT=5433` in `.env` (or before `docker compose up`). Stop with `docker compose down` (add `-v` only if you explicitly want to delete the `postgres_data` volume).
 
 ---
 
 ## 3. Health Checks & Demo Accounts
 
 - **Liveness**: `GET http://127.0.0.1:8000/health` → `{"status":"ok"}`
-- **Readiness**: `GET http://127.0.0.1:8000/ready` → `{"status":"ready","database":"connected"}`
+- **Readiness**: `GET http://127.0.0.1:8000/ready` → `{"status":"ready","database":"ok"}`
 - **OpenAPI Docs**: `http://127.0.0.1:8000/docs`
 - **Dashboard UI**: `http://127.0.0.1:5173/login`
 
@@ -236,6 +240,8 @@ Press `Ctrl+C` in each terminal (Frontend, Worker, Backend). All operational sta
 - **Seeded Without Internal Handlers (fail safely)**: `internal.erp.list_purchase_orders`, `internal.hr.get_coverage_report`, `internal.monitoring.rank_unresolved_issues`, `internal.wms.transfer_stock`, `internal.task_desk.escalate_task`, and `platform.h_approval.request`.
 - **Unseeded Reference Example Keys (rejected at validation)**: `internal.wms.list_expiring_batches`, `internal.notifications.send`, and `internal.erp.create_purchase_requisition`.
 - **Trigger UI Edit Form**: The UI supports creating, enabling, and disabling triggers; editing an existing trigger's cron/filter currently uses `PATCH /api/v1/workflows/triggers/{id}`.
+- **Docker Worker Healthcheck**: The `worker` service intentionally disables a Docker HTTP healthcheck because it runs a CLI polling loop (`restart: unless-stopped`).
+- **Intentionally Deferred Features**: Real-time voice interfaces, RAG pipelines, and Kubernetes manifests are out of scope for Phases 0–4.
 
 ---
 
@@ -253,8 +259,8 @@ Backend integration tests require a local PostgreSQL test database whose name co
 ```bash
 cd backend
 
-# Lint (source, tests, and Phase 1/2 migrations 0009-0016)
-.venv/bin/ruff check src tests alembic/versions/0009_*.py alembic/versions/001*.py
+# Lint (source, tests, and smoke script; excludes pre-existing migration E501 formatting)
+.venv/bin/ruff check src tests scripts/smoke_test_demo.py
 
 # Strict type checking
 .venv/bin/mypy src/app
