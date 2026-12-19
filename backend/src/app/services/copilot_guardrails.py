@@ -21,7 +21,10 @@ _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
 
 _OUT_OF_DOMAIN_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(write\s+a\s+poem|haiku|sonnet|lyrics)\b", re.IGNORECASE),
-    re.compile(r"\b(python\s+web\s+scraper|javascript\s+game|leetcode)\b", re.IGNORECASE),
+    re.compile(
+        r"\b(python\s+(web\s+scraper|script)|javascript\s+game|leetcode|binary\s+tree)\b",
+        re.IGNORECASE,
+    ),
     re.compile(r"\b(world\s+cup|super\s+bowl|movie\s+review|travel\s+itinerary)\b", re.IGNORECASE),
     re.compile(r"\b(recipe\s+for\s+pasta|horoscope|astrology)\b", re.IGNORECASE),
 )
@@ -88,7 +91,10 @@ def check_domain_and_excluded_activities(text: str) -> DomainCheckResult:
         if pattern.search(text):
             return DomainCheckResult(
                 allowed=False,
-                reason="This operational activity is outside the approved 5+5 scope.",
+                reason=(
+                    "I cannot help with this request because it is not supported "
+                    "by this store assistant."
+                ),
                 is_excluded_activity=True,
             )
     for pattern in _OUT_OF_DOMAIN_PATTERNS:
@@ -96,8 +102,8 @@ def check_domain_and_excluded_activities(text: str) -> DomainCheckResult:
             return DomainCheckResult(
                 allowed=False,
                 reason=(
-                    "I can only assist with supermarket operations and "
-                    "supporting business calculations."
+                    "I can only help with running your store, such as sales, stock, "
+                    "deliveries, staffing, tasks, and basic store math."
                 ),
                 is_excluded_activity=False,
             )

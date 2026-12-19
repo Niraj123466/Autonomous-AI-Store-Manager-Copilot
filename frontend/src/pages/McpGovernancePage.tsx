@@ -97,9 +97,11 @@ export function McpGovernancePage() {
   const syncMutation = useMutation({
     mutationFn: mcpApi.syncConfig,
     onSuccess: () => {
+      setError(null);
       queryClient.invalidateQueries({ queryKey: ["mcp-servers"] });
       queryClient.invalidateQueries({ queryKey: ["mcp-tools"] });
     },
+    onError: (err) => setError(err instanceof ApiError ? err.message : "Failed to sync MCP config."),
   });
 
   function handleRegister(e: FormEvent) {

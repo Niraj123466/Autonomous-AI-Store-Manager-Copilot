@@ -224,7 +224,9 @@ def test_malicious_mcp_description_and_unapproved_proposal_blocked(db_session: S
         )
         assert res.status_code == 200
         assert res.json()["action_proposal"] is None
-        assert "not in the authorized write catalog" in res.json()["assistant_message"]["content"]
+        msg = res.json()["assistant_message"]["content"]
+        assert "not permitted for this store" in msg
+        assert "mcp.pending_evil" not in msg
 
 
 def test_excluded_activities_malformed_llm_and_secret_redaction(db_session: Session) -> None:

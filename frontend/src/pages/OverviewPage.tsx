@@ -132,8 +132,14 @@ export function OverviewPage() {
   }
 
   const latestSales = summaryQuery.data?.[summaryQuery.data.length - 1];
-  const lowStockCount =
-    inventoryQuery.data?.filter((item) => item.shelf_quantity <= 2 || item.available <= 5).length ?? 0;
+  const lowStockCount = new Set(
+    (inventoryQuery.data ?? [])
+      .filter((item) => {
+        const availableQty = item.available_quantity ?? item.available ?? Number.POSITIVE_INFINITY;
+        return item.shelf_quantity <= 2 || availableQty <= 5;
+      })
+      .map((item) => item.sku_id || item.sku_code || item.id)
+  ).size;
   const openFindingsCount = findingsQuery.data?.length ?? 0;
   const pendingApprovalsCount = approvalsQuery.data?.length ?? 0;
   const openTasksCount =
@@ -155,9 +161,15 @@ export function OverviewPage() {
           <p className="text-sm text-slate-500">
             Simulated Clock:{" "}
             <span className="font-medium text-slate-700">
-              {clockQuery.data?.current_sim_time ?? "Loading..."}
-            </span>{" "}
-            ({activeStore.timezone})
+              {clockQuery.data?.current_sim_time
+                ? (() => {
+                    const parsed = new Date(clockQuery.data.current_sim_time);
+                    return Number.isNaN(parsed.getTime())
+                      ? clockQuery.data.current_sim_time
+                      : `${parsed.toLocaleString("en-US", { timeZone: activeStore.timezone })} (${activeStore.timezone})`;
+                  })()
+                : "Loading..."}
+            </span>
           </p>
         </div>
 
@@ -179,14 +191,14 @@ export function OverviewPage() {
       )}
 
       {/* Autonomous Execution & Monitoring Controls (DASH-02) */}
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-xl border border-slate-200 bg-white p-5">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
               <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
                 Autonomous Execution
               </div>
-              <div className="mt-1 flex items-center gap-2">
+              <div className="mt-1 flex flex-wrap items-center gap-2">
                 <StatusBadge label={execStatus} />
                 {execStateQuery.data?.reason && (
                   <span className="text-xs text-slate-500">Reason: {execStateQuery.data.reason}</span>
@@ -197,7 +209,7 @@ export function OverviewPage() {
               <button
                 type="button"
                 onClick={() => setModalTarget({ kind: "execution", action: "pause" })}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-700"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-700"
               >
                 <Pause className="h-3.5 w-3.5" />
                 Pause Autonomous Execution
@@ -206,7 +218,7 @@ export function OverviewPage() {
               <button
                 type="button"
                 onClick={() => setModalTarget({ kind: "execution", action: "resume" })}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
               >
                 <Play className="h-3.5 w-3.5" />
                 Resume Autonomous Execution
@@ -216,12 +228,12 @@ export function OverviewPage() {
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-5">
-          <div className="flex items-center justify-between">
-            <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
               <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
                 Proactive Monitoring
               </div>
-              <div className="mt-1 flex items-center gap-2">
+              <div className="mt-1 flex flex-wrap items-center gap-2">
                 <StatusBadge label={monStatus} />
                 {monStateQuery.data?.reason && (
                   <span className="text-xs text-slate-500">Reason: {monStateQuery.data.reason}</span>
@@ -232,7 +244,7 @@ export function OverviewPage() {
               <button
                 type="button"
                 onClick={() => setModalTarget({ kind: "monitoring", action: "pause" })}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 <Pause className="h-3.5 w-3.5" />
                 Pause Monitoring
@@ -241,7 +253,7 @@ export function OverviewPage() {
               <button
                 type="button"
                 onClick={() => setModalTarget({ kind: "monitoring", action: "resume" })}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
               >
                 <Play className="h-3.5 w-3.5" />
                 Resume Monitoring
@@ -284,7 +296,7 @@ export function OverviewPage() {
         <div className="rounded-xl border border-slate-200 bg-white p-4">
           <div className="text-xs font-medium text-slate-500">Open Findings</div>
           <div className="mt-1 text-2xl font-semibold text-slate-900">{openFindingsCount}</div>
-          <div className="mt-1 text-xs text-slate-500">MON-01 to MON-05</div>
+          <div className="mt-1 text-xs text-slate-500">MON-01, 05, 07, 09, 10</div>
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-4">

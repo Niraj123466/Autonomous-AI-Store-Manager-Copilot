@@ -265,6 +265,10 @@ class SimulatedTaskServiceDeskAdapter:
         actor_user_id: uuid.UUID | None = None,
         actor_role: str | None = None,
     ) -> dict[str, Any]:
+        if priority not in {"low", "medium", "high", "critical"}:
+            raise DomainValidationError(
+                f"Invalid ticket priority {priority!r}; expected low, medium, high, or critical."
+            )
         if sla_due_at.tzinfo is None:
             sla_due_at = sla_due_at.replace(tzinfo=UTC)
         if complaint_id is not None:

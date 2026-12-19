@@ -302,4 +302,115 @@ describe("Copilot Proposals & H-Type Approvals", () => {
     expect(screen.queryByRole("link", { name: "Bad" })).not.toBeInTheDocument();
     expect(document.querySelector("script")).toBeNull();
   });
+
+  it("renders Markdown tables and collapses non-empty metadata without showing empty {} (BUG-006, BUG-007)", async () => {
+    mockFetch((url) => {
+      if (url.endsWith("/api/v1/auth/me")) return jsonResponse(MANAGER_USER);
+      if (url.endsWith("/api/v1/stores")) return jsonResponse({ items: [DEMO_STORE_1] });
+      if (url.endsWith("/copilot/conversations") || url.includes("/copilot/conversations?")) {
+        return jsonResponse([
+          {
+            id: "conv-tbl",
+            organization_id: DEMO_STORE_1.organization_id,
+            store_id: DEMO_STORE_1.id,
+            user_id: MANAGER_USER.id,
+            title: "Table Check",
+            language: "en",
+            status: "active",
+            retention_expires_at: null,
+            created_at: "2026-12-22T10:00:00Z",
+            updated_at: "2026-12-22T10:00:00Z",
+          },
+        ]);
+      }
+      if (url.endsWith("/copilot/conversations/conv-tbl")) {
+        return jsonResponse({
+          conversation: { id: "conv-tbl", title: "Table Check" },
+          messages: [
+            {
+              id: "m-tbl",
+              role: "assistant",
+              content:
+                "| Product | Stock |\n| --- | --- |\n| Demo Product 03 | 0 |\n| Demo Product 04 | 0 |",
+              intent: "information_retrieval",
+              evidence_json: { tools_used: [], kpis: {} },
+              action_proposal_id: null,
+              created_at: "2026-12-22T10:01:00Z",
+            },
+          ],
+          proposals: [],
+        });
+      }
+      return jsonResponse({});
+    });
+
+    renderApp(["/copilot"], MANAGER_USER);
+    await screen.findByText(/Demo Supermarket #1/i);
+    fireEvent.click(await screen.findByRole("button", { name: "Table Check" }));
+
+    const table = await screen.findByRole("table", {}, { timeout: 3000 });
+    expect(table).toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Product" })).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "Demo Product 03" })).toBeInTheDocument();
+    expect(screen.queryByText(/Tools:/i)).not.toBeInTheDocument();
+    expect(screen.queryByText("{}")).not.toBeInTheDocument();
+    const detailsEl = screen.getByText("Details").closest("details");
+    expect(detailsEl).not.toHaveAttribute("open");
+  });
+
+  it("sanitizes raw PostgreSQL IntegrityError messages on proposal cards (UI-002)", async () => {
+    mockFetch((url) => {
+      if (url.endsWith("/api/v1/auth/me")) return jsonResponse(MANAGER_USER);
+      if (url.endsWith("/api/v1/stores")) return jsonResponse({ items: [DEMO_STORE_1] });
+      if (url.endsWith("/copilot/conversations") || url.includes("/copilot/conversations?")) {
+        return jsonResponse([
+          {
+            id: "conv-sql",
+            organization_id: DEMO_STORE_1.organization_id,
+            store_id: DEMO_STORE_1.id,
+            user_id: MANAGER_USER.id,
+            title: "Historical Error",
+            language: "en",
+            status: "active",
+            retention_expires_at: null,
+            created_at: "2026-12-22T10:00:00Z",
+            updated_at: "2026-12-22T10:00:00Z",
+          },
+        ]);
+      }
+      if (url.endsWith("/copilot/conversations/conv-sql")) {
+        return jsonResponse({
+          conversation: { id: "conv-sql", title: "Historical Error" },
+          messages: [],
+          proposals: [
+            {
+              id: "prop-sql",
+              conversation_id: "conv-sql",
+              proposed_by_user_id: MANAGER_USER.id,
+              tool_identifier: "sim.aut_22.create_ticket",
+              status: "reconciliation_required",
+              impact_summary: "Create customer service ticket",
+              requires_h_approval: false,
+              decision_reason:
+                'IntegrityError: (psycopg.errors.CheckViolation) new row for relation "service_tickets" violates check constraint "ck_service_tickets_priority" DETAIL: Failing row contains (abc)',
+              expires_at: "2026-12-22T13:00:00Z",
+              created_at: "2026-12-22T10:00:00Z",
+            },
+          ],
+        });
+      }
+      return jsonResponse({});
+    });
+
+    renderApp(["/copilot"], MANAGER_USER);
+    await screen.findByText(/Demo Supermarket #1/i);
+    fireEvent.click(await screen.findByRole("button", { name: "Historical Error" }));
+
+    expect(
+      await screen.findByText(/could not be completed because one or more details were invalid/i)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/IntegrityError/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/ck_service_tickets_priority/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/psycopg/i)).not.toBeInTheDocument();
+  });
 });

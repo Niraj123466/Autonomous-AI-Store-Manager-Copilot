@@ -3,12 +3,23 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, Plus, Send, Trash2 } from "lucide-react";
 import * as copilotApi from "../api/copilot";
 import { ApiError } from "../api/client";
+import { ConfirmModal } from "../components/common/ConfirmModal";
 import { EmptyState } from "../components/common/EmptyState";
 import { ErrorBanner } from "../components/common/ErrorBanner";
 import { SafeMarkdown } from "../components/common/SafeMarkdown";
 import { StatusBadge } from "../components/common/StatusBadge";
 import { useAuth } from "../context/AuthContext";
 import { useStore } from "../context/StoreContext";
+
+const _RAW_DB_ERROR_PATTERN =
+  /integrityerror|psycopg|checkviolation|violates check constraint|detail:\s*failing row|sqlalchemy/i;
+
+function formatProposalNote(reason: string): string {
+  if (_RAW_DB_ERROR_PATTERN.test(reason)) {
+    return "This action could not be completed because one or more details were invalid. Please review the action and try again.";
+  }
+  return reason;
+}
 
 export function CopilotPage() {
   const { user } = useAuth();
@@ -19,6 +30,7 @@ export function CopilotPage() {
   const [newTitle, setNewTitle] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
   const [pendingTurn, setPendingTurn] = useState<{ convId: string; content: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const threadContainerRef = useRef<HTMLDivElement | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -50,8 +62,13 @@ export function CopilotPage() {
   const deleteMutation = useMutation({
     mutationFn: (id: string) => copilotApi.deleteConversation(id),
     onSuccess: (_data, id) => {
+      setDeleteTarget(null);
       if (selectedConvId === id) setSelectedConvId(null);
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
+    },
+    onError: (err) => {
+      setDeleteTarget(null);
+      setActionError(err instanceof ApiError ? err.message : "Failed to delete conversation.");
     },
   });
 
@@ -163,7 +180,9 @@ export function CopilotPage() {
               <button
                 type="button"
                 aria-label={`Delete ${conv.title || "conversation"}`}
-                onClick={() => deleteMutation.mutate(conv.id)}
+                onClick={() =>
+                  setDeleteTarget({ id: conv.id, title: conv.title || "Untitled Conversation" })
+                }
                 className="ml-2 text-slate-400 hover:text-rose-600"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -236,7 +255,7 @@ export function CopilotPage() {
                       </div>
                       {prop.decision_reason && (
                         <div className="mt-1 text-[11px] text-slate-600">
-                          Note: {prop.decision_reason}
+                          Note: {formatProposalNote(prop.decision_reason)}
                         </div>
                       )}
 
@@ -316,23 +335,37 @@ export function CopilotPage() {
                               ) : (
                                 <p className="whitespace-pre-wrap">{msg.content}</p>
                               )}
-                              {msg.intent && (
-                                <div className="mt-1.5 text-[11px] opacity-75">
-                                  Intent: {msg.intent}
-                                </div>
-                              )}
-                              {evidence && (evidence.tools_used || evidence.kpis) && (
-                                <div className="mt-2 rounded-lg bg-white/90 p-2 text-xs text-slate-700">
-                                  {evidence.tools_used && (
-                                    <div>Tools: {evidence.tools_used.join(", ")}</div>
-                                  )}
-                                  {evidence.kpis && (
-                                    <pre className="mt-1 overflow-auto text-[11px]">
-                                      {JSON.stringify(evidence.kpis, null, 2)}
-                                    </pre>
-                                  )}
-                                </div>
-                              )}
+                              {(() => {
+                                const toolsUsed = Array.isArray(evidence?.tools_used)
+                                  ? evidence.tools_used.filter(Boolean)
+                                  : [];
+                                const hasKpis =
+                                  evidence?.kpis !== undefined &&
+                                  evidence?.kpis !== null &&
+                                  typeof evidence.kpis === "object" &&
+                                  Object.keys(evidence.kpis).length > 0;
+                                if (!msg.intent && toolsUsed.length === 0 && !hasKpis) {
+                                  return null;
+                                }
+                                return (
+                                  <details className="mt-2 rounded-lg border border-slate-200/80 bg-white/70 px-2.5 py-1.5 text-[11px] text-slate-600">
+                                    <summary className="cursor-pointer select-none font-medium text-slate-500 hover:text-slate-700">
+                                      Details
+                                    </summary>
+                                    <div className="mt-1.5 space-y-1">
+                                      {msg.intent && <div>Intent: {msg.intent}</div>}
+                                      {toolsUsed.length > 0 && (
+                                        <div>Tools: {toolsUsed.join(", ")}</div>
+                                      )}
+                                      {hasKpis && (
+                                        <pre className="mt-1 max-h-48 overflow-auto rounded bg-slate-50 p-1.5 text-[11px]">
+                                          {JSON.stringify(evidence!.kpis, null, 2)}
+                                        </pre>
+                                      )}
+                                    </div>
+                                  </details>
+                                );
+                              })()}
                             </div>
                           </div>
                           {linkedProp && renderProposalCard(linkedProp)}
@@ -391,6 +424,21 @@ export function CopilotPage() {
           </>
         )}
       </div>
+
+      <ConfirmModal
+        open={deleteTarget !== null}
+        title="Delete Conversation"
+        description={`Are you sure you want to delete "${deleteTarget?.title ?? ""}"? This action cannot be undone.`}
+        confirmLabel="Delete"
+        requireReason={false}
+        isPending={deleteMutation.isPending}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (deleteTarget) {
+            deleteMutation.mutate(deleteTarget.id);
+          }
+        }}
+      />
     </div>
   );
 }

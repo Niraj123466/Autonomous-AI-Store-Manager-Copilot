@@ -18,6 +18,7 @@ from app.schemas.capability import (
     CapabilityHealthRead,
     CapabilityRegisterRequest,
     CapabilityVersionRead,
+    DepartmentSlug,
     DependenciesContract,
     PlannerCapabilityItem,
     RequiredPermissionsContract,
@@ -279,7 +280,7 @@ class CapabilityRegistryService:
         *,
         server: MCPServer,
         tool: MCPTool,
-        department: str = "custom",
+        department: DepartmentSlug = "custom",
         category: str = "mcp_external",
         actor_user_id: uuid.UUID | None = None,
         actor_role: str = "Administrator",
@@ -343,40 +344,34 @@ class CapabilityRegistryService:
     ) -> UniversalCapabilityContract:
         """Re-validate stored version contract and verify schema_hash/spec_hash integrity."""
         try:
-            contract = UniversalCapabilityContract(
-                capability_key=definition.capability_key,
-                name=definition.name,
-                description=definition.description,
-                department=definition.department,
-                category=definition.category,
-                capability_source=definition.capability_source,
-                version_number=version.version_number,
-                version_status=version.version_status,
-                lifecycle_status=definition.lifecycle_status,
-                is_enabled=definition.is_enabled,
-                input_schema_json=version.input_schema_json,
-                output_schema_json=version.output_schema_json,
-                required_permissions=RequiredPermissionsContract.model_validate(
-                    version.required_permissions_json
-                ),
-                scope_support=version.scope_support,
-                rw_classification=version.rw_classification,
-                side_effect_class=version.side_effect_class,
-                idempotency_mode=version.idempotency_mode,
-                timeout_retry_policy=TimeoutRetryPolicyContract.model_validate(
-                    version.timeout_retry_policy_json
-                ),
-                verification_mode=version.verification_mode,
-                dependencies_json=DependenciesContract.model_validate(version.dependencies_json),
-                autonomy_eligibility=version.autonomy_eligibility,
-                approval_requirements=ApprovalRequirementsContract.model_validate(
-                    version.approval_requirements_json
-                ),
-                risk_level=version.risk_level,
-                audit_metadata_json=AuditMetadataContract.model_validate(
-                    version.audit_metadata_json
-                ),
-                ui_metadata_json=version.ui_metadata_json,
+            contract = UniversalCapabilityContract.model_validate(
+                {
+                    "capability_key": definition.capability_key,
+                    "name": definition.name,
+                    "description": definition.description,
+                    "department": definition.department,
+                    "category": definition.category,
+                    "capability_source": definition.capability_source,
+                    "version_number": version.version_number,
+                    "version_status": version.version_status,
+                    "lifecycle_status": definition.lifecycle_status,
+                    "is_enabled": definition.is_enabled,
+                    "input_schema_json": version.input_schema_json,
+                    "output_schema_json": version.output_schema_json,
+                    "required_permissions": version.required_permissions_json,
+                    "scope_support": version.scope_support,
+                    "rw_classification": version.rw_classification,
+                    "side_effect_class": version.side_effect_class,
+                    "idempotency_mode": version.idempotency_mode,
+                    "timeout_retry_policy": version.timeout_retry_policy_json,
+                    "verification_mode": version.verification_mode,
+                    "dependencies_json": version.dependencies_json,
+                    "autonomy_eligibility": version.autonomy_eligibility,
+                    "approval_requirements": version.approval_requirements_json,
+                    "risk_level": version.risk_level,
+                    "audit_metadata_json": version.audit_metadata_json,
+                    "ui_metadata_json": version.ui_metadata_json,
+                }
             )
         except ValidationError as exc:
             raise CapabilityValidationError(
@@ -942,40 +937,34 @@ class CapabilityRegistryService:
         if new_schema_hash == latest.schema_hash:
             return None
 
-        contract = UniversalCapabilityContract(
-            capability_key=definition.capability_key,
-            name=definition.name,
-            description=definition.description,
-            department=definition.department,
-            category=definition.category,
-            capability_source=definition.capability_source,
-            version_number=latest.version_number + 1,
-            version_status="draft",
-            lifecycle_status="validated",
-            is_enabled=False,
-            input_schema_json=new_input_schema,
-            output_schema_json=new_output_schema,
-            required_permissions=RequiredPermissionsContract.model_validate(
-                latest.required_permissions_json
-            ),
-            scope_support=latest.scope_support,
-            rw_classification=latest.rw_classification,
-            side_effect_class=latest.side_effect_class,
-            idempotency_mode=latest.idempotency_mode,
-            timeout_retry_policy=TimeoutRetryPolicyContract.model_validate(
-                latest.timeout_retry_policy_json
-            ),
-            verification_mode=latest.verification_mode,
-            dependencies_json=DependenciesContract.model_validate(latest.dependencies_json),
-            autonomy_eligibility=latest.autonomy_eligibility,
-            approval_requirements=ApprovalRequirementsContract.model_validate(
-                latest.approval_requirements_json
-            ),
-            risk_level=latest.risk_level,
-            audit_metadata_json=AuditMetadataContract.model_validate(
-                latest.audit_metadata_json
-            ),
-            ui_metadata_json=latest.ui_metadata_json,
+        contract = UniversalCapabilityContract.model_validate(
+            {
+                "capability_key": definition.capability_key,
+                "name": definition.name,
+                "description": definition.description,
+                "department": definition.department,
+                "category": definition.category,
+                "capability_source": definition.capability_source,
+                "version_number": latest.version_number + 1,
+                "version_status": "draft",
+                "lifecycle_status": "validated",
+                "is_enabled": False,
+                "input_schema_json": new_input_schema,
+                "output_schema_json": new_output_schema,
+                "required_permissions": latest.required_permissions_json,
+                "scope_support": latest.scope_support,
+                "rw_classification": latest.rw_classification,
+                "side_effect_class": latest.side_effect_class,
+                "idempotency_mode": latest.idempotency_mode,
+                "timeout_retry_policy": latest.timeout_retry_policy_json,
+                "verification_mode": latest.verification_mode,
+                "dependencies_json": latest.dependencies_json,
+                "autonomy_eligibility": latest.autonomy_eligibility,
+                "approval_requirements": latest.approval_requirements_json,
+                "risk_level": latest.risk_level,
+                "audit_metadata_json": latest.audit_metadata_json,
+                "ui_metadata_json": latest.ui_metadata_json,
+            }
         )
         new_version = CapabilityVersion(
             organization_id=definition.organization_id,

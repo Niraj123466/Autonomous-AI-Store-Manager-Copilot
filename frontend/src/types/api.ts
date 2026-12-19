@@ -68,8 +68,10 @@ export interface InventoryBalanceOut {
   backroom_quantity: number;
   shelf_quantity: number;
   reserved_quantity: number;
-  on_hand: number;
-  available: number;
+  on_hand?: number;
+  on_hand_quantity?: number;
+  available?: number;
+  available_quantity?: number;
 }
 
 export interface ShiftCoverageOut {
@@ -309,8 +311,9 @@ export interface ExecutionScanResponse {
 export interface OperationalTaskOut {
   id: string;
   store_id: string;
+  task_ref?: string | null;
   title: string;
-  task_type: string;
+  task_type?: string | null;
   status: string;
   priority: string;
   due_at: string | null;
@@ -322,10 +325,12 @@ export interface OperationalTaskOut {
 export interface ServiceTicketOut {
   id: string;
   store_id: string;
+  ticket_ref?: string | null;
   title: string;
   status: string;
   priority: string;
-  queue: string;
+  queue?: string | null;
+  assigned_queue?: string | null;
   sla_due_at: string | null;
   created_at: string;
 }

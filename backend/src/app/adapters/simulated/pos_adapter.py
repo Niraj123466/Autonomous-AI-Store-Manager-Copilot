@@ -4,6 +4,7 @@ import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
@@ -144,16 +145,33 @@ class SimulatedPOSAdapter:
         )
         return self._serialize_tx(tx)
 
+    def _store_tz(self, store_id: uuid.UUID) -> ZoneInfo | Any:
+        tz_name = self._db.scalar(select(Store.timezone).where(Store.id == store_id))
+        if not tz_name:
+            return UTC
+        try:
+            return ZoneInfo(tz_name)
+        except ZoneInfoNotFoundError:
+            return UTC
+
+    @staticmethod
+    def _tx_local_date(occurred_at: datetime, tz: Any) -> date:
+        dt = occurred_at if occurred_at.tzinfo is not None else occurred_at.replace(tzinfo=UTC)
+        return dt.astimezone(tz).date()
+
     def get_daily_summary(
         self, *, store_id: uuid.UUID, start_date: date, end_date: date
     ) -> list[dict[str, Any]]:
         if end_date < start_date:
             raise DomainValidationError("end_date must be on or after start_date.")
 
+        store_tz = self._store_tz(store_id)
         gross_by_day: dict[date, Decimal] = {}
         returns_by_day: dict[date, Decimal] = {}
+        sale_tx_count_by_day: dict[date, int] = {}
+        aggregate_only_days: set[date] = set()
 
-        # Feature 001 historical sales_records
+        # Feature 001 historical sales_records (aggregate sales without individual tx counts)
         hist_rows = self._db.scalars(
             select(SalesRecord).where(
                 SalesRecord.store_id == store_id,
@@ -165,16 +183,18 @@ class SimulatedPOSAdapter:
             gross_by_day[row.sale_date] = (
                 gross_by_day.get(row.sale_date, Decimal("0.00")) + row.total_amount
             )
+            aggregate_only_days.add(row.sale_date)
 
         # Feature 002 POS transactions
         pos_rows = self._db.scalars(
             select(POSTransaction).where(POSTransaction.store_id == store_id)
         ).all()
         for tx in pos_rows:
-            d = tx.occurred_at.date()
+            d = self._tx_local_date(tx.occurred_at, store_tz)
             if start_date <= d <= end_date:
                 if tx.transaction_type == "sale":
                     gross_by_day[d] = gross_by_day.get(d, Decimal("0.00")) + tx.total_amount
+                    sale_tx_count_by_day[d] = sale_tx_count_by_day.get(d, 0) + 1
                 else:
                     returns_by_day[d] = returns_by_day.get(d, Decimal("0.00")) + tx.total_amount
 
@@ -215,6 +235,8 @@ class SimulatedPOSAdapter:
                     "target_amount": target,
                     "variance": variance,
                     "shortfall_pct": shortfall_pct,
+                    "transaction_count": sale_tx_count_by_day.get(d, 0),
+                    "has_transaction_counts": d not in aggregate_only_days,
                 }
             )
         return summaries
@@ -246,13 +268,14 @@ class SimulatedPOSAdapter:
                 qty_by_sku[r.sku_id] += r.quantity
                 amt_by_sku[r.sku_id] += r.total_amount
 
+        store_tz = self._store_tz(store_id)
         pos_txs = self._db.scalars(
             select(POSTransaction)
             .options(selectinload(POSTransaction.items))
             .where(POSTransaction.store_id == store_id)
         ).all()
         for tx in pos_txs:
-            d = tx.occurred_at.date()
+            d = self._tx_local_date(tx.occurred_at, store_tz)
             if not (start_date <= d <= end_date):
                 continue
             sign = 1 if tx.transaction_type == "sale" else -1

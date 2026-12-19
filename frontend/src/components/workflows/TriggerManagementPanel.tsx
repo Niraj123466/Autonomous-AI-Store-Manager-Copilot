@@ -133,8 +133,14 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
       {/* Create Trigger Form */}
       <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs md:grid-cols-6">
         <div className="md:col-span-2">
-          <label className="mb-1 block font-medium text-slate-700">Published Workflow</label>
+          <label
+            htmlFor="trigger-workflow-select"
+            className="mb-1 block font-medium text-slate-700"
+          >
+            Published Workflow
+          </label>
           <select
+            id="trigger-workflow-select"
             aria-label="Trigger workflow version"
             className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
             value={selectedWfId}
@@ -150,20 +156,41 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
         </div>
 
         <div className="md:col-span-2">
-          <label className="mb-1 block font-medium text-slate-700">Activity Definition ID</label>
+          <label
+            htmlFor="trigger-activity-def-id"
+            className="mb-1 block font-medium text-slate-700"
+          >
+            Activity Definition ID
+          </label>
           <input
+            id="trigger-activity-def-id"
             type="text"
+            list="activity-definition-options"
             aria-label="Activity Definition ID"
-            placeholder="UUID of activity definition"
+            placeholder="Select or enter activity definition UUID"
             className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
             value={activityDefId}
             onChange={(e) => setActivityDefId(e.target.value)}
           />
+          <datalist id="activity-definition-options">
+            {Array.from(
+              new Set(
+                triggers
+                  .map((t) => t.activity_definition_id)
+                  .filter((id): id is string => Boolean(id)),
+              ),
+            ).map((id) => (
+              <option key={id} value={id} />
+            ))}
+          </datalist>
         </div>
 
         <div>
-          <label className="mb-1 block font-medium text-slate-700">Trigger Type</label>
+          <label htmlFor="trigger-type-select" className="mb-1 block font-medium text-slate-700">
+            Trigger Type
+          </label>
           <select
+            id="trigger-type-select"
             aria-label="Trigger Type"
             className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
             value={triggerType}
@@ -176,8 +203,14 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
         </div>
 
         <div>
-          <label className="mb-1 block font-medium text-slate-700">Cooldown (sec)</label>
+          <label
+            htmlFor="trigger-cooldown-input"
+            className="mb-1 block font-medium text-slate-700"
+          >
+            Cooldown (sec)
+          </label>
           <input
+            id="trigger-cooldown-input"
             type="number"
             min={0}
             aria-label="Cooldown seconds"

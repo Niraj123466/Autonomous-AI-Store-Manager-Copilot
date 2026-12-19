@@ -1,4 +1,5 @@
 import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import {
   ADMIN_USER,
@@ -17,7 +18,7 @@ function baseMock(user = MANAGER_USER, stores = [DEMO_STORE_1]) {
     if (url.includes("/pos/daily-summary")) return jsonResponse([]);
     if (url.includes("/wms/inventory")) return jsonResponse([]);
     if (url.includes("/hr/coverage"))
-      return jsonResponse({ scheduled_count: 5, required_count: 5, shortfall: 0 });
+      return jsonResponse([{ scheduled_count: 5, required_count: 5, shortfall: 0 }]);
     if (url.includes("/simulation/clock"))
       return jsonResponse({ store_id: stores[0]?.id, current_sim_time: "2026-12-17T12:00:00Z", timezone: "UTC" });
     if (url.includes("/monitoring/state")) return jsonResponse({ status: "active", store_id: stores[0]?.id });
@@ -55,6 +56,27 @@ describe("Authentication and Role-Based Routing", () => {
     expect(selector).toBeInTheDocument();
     expect(screen.getByText("MCP Governance")).toBeInTheDocument();
     expect(screen.getByText("User Management")).toBeInTheDocument();
+  });
+
+  it("opens and closes mobile navigation drawer while keeping Sign out accessible (UI-003, UI-004)", async () => {
+    baseMock(MANAGER_USER, [DEMO_STORE_1]);
+    const user = userEvent.setup();
+    renderApp(["/"], MANAGER_USER);
+
+    const openBtn = await screen.findByRole("button", { name: "Open navigation" });
+    expect(openBtn).toHaveClass("md:hidden");
+    expect(screen.getByRole("button", { name: /Sign out/i })).toBeInTheDocument();
+
+    // Open mobile drawer and verify navigation links & close button
+    await user.click(openBtn);
+    const closeButtons = await screen.findAllByRole("button", { name: "Close navigation" });
+    expect(closeButtons.length).toBeGreaterThanOrEqual(2); // desktop hidden + mobile drawer
+
+    // Clicking a drawer close button dismisses the mobile overlay
+    await user.click(closeButtons[closeButtons.length - 1]);
+    await waitFor(() => {
+      expect(screen.getAllByRole("button", { name: "Close navigation" })).toHaveLength(1);
+    });
   });
 });
 

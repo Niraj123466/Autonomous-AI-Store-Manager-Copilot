@@ -2,7 +2,7 @@
 
 import uuid
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
@@ -20,6 +20,14 @@ from app.schemas.monitoring import (
     SupplyRiskPolicy,
 )
 
+POLICY_KEYS: tuple[MonitoringPolicyKey, ...] = (
+    "monitoring.sales_shortfall",
+    "monitoring.stock_levels",
+    "monitoring.supply_risk",
+    "monitoring.shift_coverage",
+    "monitoring.prioritization",
+)
+
 POLICY_MODELS: dict[str, type[BaseModel]] = {
     "monitoring.sales_shortfall": SalesShortfallPolicy,
     "monitoring.stock_levels": StockLevelsPolicy,
@@ -34,7 +42,7 @@ class ResolvedPolicy:
     """Resolved policy object alongside its precedence source."""
 
     policy_key: str
-    source: str  # 'store' | 'organization' | 'default'
+    source: Literal["store", "organization", "default"]
     model: BaseModel
 
 
@@ -100,7 +108,7 @@ class MonitoringPolicyService:
     ) -> list[MonitoringPolicyEntryOut]:
         """Return all five monitoring policies with their effective values and sources."""
         entries: list[MonitoringPolicyEntryOut] = []
-        for key in POLICY_MODELS:
+        for key in POLICY_KEYS:
             resolved = self.resolve_policy(
                 db, organization_id=organization_id, store_id=store_id, policy_key=key
             )

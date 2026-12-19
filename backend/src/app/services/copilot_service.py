@@ -1,5 +1,6 @@
 """CopilotService orchestrating conversation lifecycle, retention, and turns (T021)."""
 
+import logging
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -40,6 +41,8 @@ from app.services.copilot_guardrails import validate_and_sanitize_user_input
 from app.services.copilot_tool_executor import CopilotToolExecutor
 from app.services.h_approval_service import HApprovalService
 from app.services.memory_service import MemoryService
+
+logger = logging.getLogger(__name__)
 
 
 def _normalize_json_value(value: Any) -> Any:
@@ -706,14 +709,18 @@ class CopilotService:
             db.commit()
             db.refresh(claimed)
             return claimed
-        except Exception as exc:
+        except Exception:
+            logger.exception("Copilot proposal execution failed for proposal_id=%s", proposal_id)
             db.rollback()
             refreshed = self._proposal_repo.get_by_id(
                 db, proposal_id, organization_id=ctx.organization_id
             )
             if refreshed is not None:
                 refreshed.status = "reconciliation_required"
-                refreshed.decision_reason = f"{type(exc).__name__}: {str(exc)[:200]}"
+                refreshed.decision_reason = (
+                    "This action could not be confirmed automatically and needs "
+                    "a manual check before trying again."
+                )
                 db.commit()
                 db.refresh(refreshed)
                 return refreshed

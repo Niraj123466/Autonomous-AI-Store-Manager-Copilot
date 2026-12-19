@@ -33,5 +33,93 @@ describe("Tasks & Autonomous Execution (AUT-11, AUT-12, AUT-13, AUT-22, AUT-30)"
       expect(screen.getByText(/Scan skipped: autonomous execution is currently paused/i)).toBeInTheDocument();
     });
   });
+
+  it("renders task_ref without leading bullet and displays ticket assigned_queue (UI-005, UI-006)", async () => {
+    mockFetch((url) => {
+      if (url.endsWith("/api/v1/auth/me")) return jsonResponse(MANAGER_USER);
+      if (url.endsWith("/api/v1/stores")) return jsonResponse({ items: [DEMO_STORE_1] });
+      if (url.includes("/executions/state")) {
+        return jsonResponse({ store_id: DEMO_STORE_1.id, status: "active" });
+      }
+      if (url.includes("/executions/jobs")) return jsonResponse([]);
+      if (url.includes("/desk/tasks")) {
+        return jsonResponse([
+          {
+            id: "task-1",
+            task_ref: "TASK-DEMO-001",
+            title: "Morning produce shelf check",
+            priority: "medium",
+            status: "open",
+            escalation_level: 1,
+            due_at: "2026-12-16T10:00:00Z",
+          },
+          {
+            id: "task-2",
+            title: "Fallback task without ref",
+            priority: "low",
+            status: "open",
+            escalation_level: 0,
+            due_at: null,
+          },
+        ]);
+      }
+      if (url.includes("/desk/tickets")) {
+        return jsonResponse([
+          {
+            id: "tkt-1",
+            ticket_ref: "TKT-001",
+            title: "Damaged box on aisle 3",
+            priority: "high",
+            status: "open",
+            assigned_queue: "customer_service",
+          },
+        ]);
+      }
+      return jsonResponse({});
+    });
+
+    const user = userEvent.setup();
+    renderApp(["/tasks"], MANAGER_USER);
+
+    await user.click(await screen.findByRole("button", { name: "Operational Tasks" }));
+    expect(
+      await screen.findByText("TASK-DEMO-001 • Escalation level: 1 • Due: 2026-12-16T10:00:00Z"),
+    ).toBeInTheDocument();
+    // Task without ref or type must NOT have a dangling leading bullet
+    const noRefMeta = screen.getByText("Escalation level: 0");
+    expect(noRefMeta.textContent).not.toMatch(/^•/);
+
+    await user.click(screen.getByRole("button", { name: "Service Tickets" }));
+    expect(await screen.findByText("Queue: customer_service")).toBeInTheDocument();
+  });
+
+  it("renders job ID, target reference, and timestamp on AUT-30 execution cards (UI-013)", async () => {
+    mockFetch((url) => {
+      if (url.endsWith("/api/v1/auth/me")) return jsonResponse(MANAGER_USER);
+      if (url.endsWith("/api/v1/stores")) return jsonResponse({ items: [DEMO_STORE_1] });
+      if (url.includes("/executions/state")) {
+        return jsonResponse({ store_id: DEMO_STORE_1.id, status: "active" });
+      }
+      if (url.includes("/executions/jobs")) {
+        return jsonResponse([
+          {
+            id: "12345678-aaaa-bbbb-cccc-000000000001",
+            activity_code: "AUT-30",
+            classification: "A",
+            status: "blocked",
+            linked_task_id: "task-overdue-001",
+            payload_json: {},
+            error_summary: "escalation_cooldown_active",
+            created_at: "2026-12-16T08:00:00Z",
+          },
+        ]);
+      }
+      return jsonResponse({});
+    });
+
+    renderApp(["/tasks"], MANAGER_USER);
+    expect(await screen.findByText("#12345678")).toBeInTheDocument();
+    expect(screen.getByText(/Target: task-overdue-001/i)).toBeInTheDocument();
+  });
 });
 

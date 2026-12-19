@@ -179,4 +179,59 @@ describe("ActivityBuilderPage", () => {
       expect(screen.getByText("published")).toBeInTheDocument();
     });
   });
+
+  it("shows fallback step selector when On Failure is Fallback Step and preserves canvas/key layout (UI-007, UI-008, UI-009)", async () => {
+    const user = userEvent.setup();
+    vi.spyOn(workflowsApi, "listWorkflowCapabilities").mockResolvedValue([
+      {
+        definition_id: "cap-1",
+        version_id: "ver-1",
+        capability_key: "internal.wms.list_inventory",
+        name: "List Store Inventory",
+        description: "Check inventory levels",
+        is_untrusted_description: false,
+        capability_source: "internal",
+        department: "inventory",
+        category: "stock",
+        rw_classification: "read_only",
+        risk_level: "low",
+        autonomy_eligibility: "auto_eligible",
+        scope_support: "store_required",
+        idempotency_mode: "native_idempotent",
+        verification_mode: "none",
+        input_schema_json: { type: "object", properties: {} },
+        output_schema_json: null,
+        health_status: "healthy",
+        spec_hash: "abc",
+      },
+    ]);
+    vi.spyOn(workflowsApi, "listWorkflows").mockResolvedValue([]);
+
+    renderBuilder();
+    await waitFor(() => {
+      expect(screen.getByText("List Store Inventory")).toBeInTheDocument();
+    });
+
+    // UI-007: Key input has responsive width classes
+    const keyInput = screen.getByLabelText("Key:");
+    expect(keyInput).toHaveValue("custom_store_workflow");
+    expect(keyInput).toHaveClass("w-56", "flex-1");
+
+    // UI-008: Add two nodes and connect them; canvas scrolls safely with col-span-6
+    await user.click(screen.getByRole("button", { name: /add list store inventory/i }));
+    await user.click(screen.getByRole("button", { name: /\+ condition/i }));
+    expect(screen.getByText("list_inventory_1")).toBeInTheDocument();
+    expect(screen.getByText("condition_2")).toBeInTheDocument();
+
+    // UI-009: Fallback Step selector appears only when on_failure === "fallback"
+    expect(screen.queryByLabelText("Fallback Step")).not.toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("On Failure"), "fallback");
+    const fallbackSelect = await screen.findByLabelText("Fallback Step");
+    expect(fallbackSelect).toBeInTheDocument();
+    // Lists the other step, excludes the currently selected step (condition_2)
+    expect(screen.getByRole("option", { name: "list_inventory_1" })).toBeInTheDocument();
+    expect(screen.queryByRole("option", { name: "condition_2" })).not.toBeInTheDocument();
+    await user.selectOptions(fallbackSelect, "list_inventory_1");
+    expect(fallbackSelect).toHaveValue("list_inventory_1");
+  });
 });

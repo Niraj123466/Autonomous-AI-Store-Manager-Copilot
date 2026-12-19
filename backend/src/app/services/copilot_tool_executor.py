@@ -3,7 +3,7 @@
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
 import jsonschema
 from sqlalchemy import select
@@ -193,6 +193,13 @@ class CopilotToolExecutor:
             if proposal.tool_identifier == "sim.aut_30.escalate_task":
                 desk = SimulatedTaskServiceDeskAdapter(db)
                 task_id = uuid.UUID(str(args["task_id"]))
+                prev_task = db.scalar(
+                    select(OperationalTask).where(
+                        OperationalTask.id == task_id,
+                        OperationalTask.store_id == store_id,
+                    )
+                )
+                prev_level = prev_task.escalation_level if prev_task is not None else 0
                 desk.update_task(
                     store_id=store_id,
                     task_id=task_id,
@@ -206,11 +213,21 @@ class CopilotToolExecutor:
                         OperationalTask.store_id == store_id,
                     )
                 )
-                if task is None or task.status != "escalated":
+                if (
+                    task is None
+                    or task.escalation_level <= prev_level
+                    or task.escalated_at is None
+                ):
                     raise DomainInvariantError(
                         "Verification failed: Task escalation not persisted."
                     )
-                return {"verified": True, "task_id": str(task.id), "status": task.status}
+                return {
+                    "verified": True,
+                    "task_id": str(task.id),
+                    "status": task.status,
+                    "escalation_level": task.escalation_level,
+                    "escalated_at": task.escalated_at.isoformat(),
+                }
 
         except (DomainValidationError, DomainNotFoundError, DomainInvariantError) as exc:
             raise CopilotValidationError(exc.message) from exc
@@ -462,7 +479,12 @@ class CopilotToolExecutor:
         db: Session,
         *,
         proposal: ActionProposal,
-    ) -> tuple[str, str, dict[str, Any] | None, bool]:
+    ) -> tuple[
+        str,
+        Literal["verified_committed", "verified_not_committed", "indeterminate"],
+        dict[str, Any] | None,
+        bool,
+    ]:
         """Verify target-system state by idempotency_key without blindly re-executing writes.
 
         Returns (execution_status, verification_outcome, evidence, manual_resolution_required).
@@ -648,7 +670,7 @@ class CopilotToolExecutor:
             title = str(raw_title).strip()[:255]
             if not title:
                 raise CopilotValidationError(
-                    "Ticket 'title' is required for sim.aut_22.create_ticket."
+                    "Please provide a short title for the customer service ticket."
                 )
             priority = str(args.get("priority") or "high").strip().lower()
             if priority not in ("low", "medium", "high", "critical"):
@@ -684,13 +706,13 @@ class CopilotToolExecutor:
                 raw = args[k]
                 break
         if raw is None:
-            raise CopilotValidationError(f"Missing required integer field '{field_name}'.")
+            raise CopilotValidationError("Please provide a quantity greater than zero.")
         try:
             val = int(raw)
         except (TypeError, ValueError) as exc:
-            raise CopilotValidationError(f"Field '{field_name}' must be an integer.") from exc
+            raise CopilotValidationError("The quantity must be a whole number.") from exc
         if val <= 0:
-            raise CopilotValidationError(f"Field '{field_name}' must be greater than zero.")
+            raise CopilotValidationError("The quantity must be greater than zero.")
         return val
 
     @staticmethod
@@ -712,10 +734,13 @@ class CopilotToolExecutor:
             code = str(args.get("sku_code") or args.get("sku") or "").strip()
 
         if not code:
-            raise CopilotValidationError("Missing required 'sku_id' or 'sku_code'.")
+            raise CopilotValidationError("Please specify which product code you want to use.")
         sku = db.scalar(select(SKU).where(SKU.store_id == store_id, SKU.sku_code == code))
         if sku is None:
-            raise CopilotValidationError(f"SKU code '{code}' not found in store.")
+            raise CopilotValidationError(
+                f"Product '{code}' was not found in this store. "
+                "Please check the product code and try again."
+            )
         return sku.id
 
     @staticmethod
@@ -744,13 +769,19 @@ class CopilotToolExecutor:
                 .order_by(Supplier.supplier_code.asc())
             )
             if default_sup is None:
-                raise CopilotValidationError("Missing required 'supplier_id' or 'supplier_code'.")
+                raise CopilotValidationError(
+                    "No active supplier is available for this store. "
+                    "Please specify a valid supplier or add one before ordering."
+                )
             return default_sup.id
         sup = db.scalar(
             select(Supplier).where(Supplier.store_id == store_id, Supplier.supplier_code == code)
         )
         if sup is None:
-            raise CopilotValidationError(f"Supplier code '{code}' not found in store.")
+            raise CopilotValidationError(
+                f"Supplier '{code}' was not found for this store. "
+                "Please check the supplier code and try again."
+            )
         return sup.id
 
     @staticmethod
@@ -780,12 +811,15 @@ class CopilotToolExecutor:
             code = str(args.get(code_key) or args.get(alt_key) or "").strip()
 
         if not code:
-            raise CopilotValidationError(f"Missing required '{id_key}' or '{code_key}'.")
+            raise CopilotValidationError("Please specify which store location or warehouse to use.")
         wh = db.scalar(
             select(Warehouse).where(Warehouse.store_id == store_id, Warehouse.code == code)
         )
         if wh is None:
-            raise CopilotValidationError(f"Warehouse code '{code}' not found in store.")
+            raise CopilotValidationError(
+                f"Location '{code}' was not found in this store. "
+                "Please check the location code and try again."
+            )
         return wh.id
 
     def _execute_mcp_write_tool(

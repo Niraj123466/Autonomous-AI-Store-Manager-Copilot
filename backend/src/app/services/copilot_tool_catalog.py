@@ -7,7 +7,7 @@ from datetime import date, timedelta
 from typing import Any
 
 import jsonschema
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.adapters.exceptions import (
@@ -252,6 +252,131 @@ class CopilotToolCatalog:
         }
 
     @staticmethod
+    def _parse_iso_date(raw: Any, *, field_name: str) -> date:
+        try:
+            return date.fromisoformat(str(raw).strip())
+        except (TypeError, ValueError) as exc:
+            raise CopilotValidationError(
+                f"Invalid {field_name} format. Please use YYYY-MM-DD."
+            ) from exc
+
+    @staticmethod
+    def _get_sales_date_range(
+        db: Session, store_id: uuid.UUID
+    ) -> tuple[str, dict[str, str | None]]:
+        from app.models.pos import POSTransaction, SalesTarget
+        from app.models.sales_record import SalesRecord
+        from app.models.store import Store
+
+        tz_name = db.scalar(select(Store.timezone).where(Store.id == store_id)) or "UTC"
+        min_candidates: list[date] = []
+        max_candidates: list[date] = []
+
+        sr_min, sr_max = db.execute(
+            select(func.min(SalesRecord.sale_date), func.max(SalesRecord.sale_date)).where(
+                SalesRecord.store_id == store_id
+            )
+        ).one()
+        if sr_min is not None:
+            min_candidates.append(sr_min)
+        if sr_max is not None:
+            max_candidates.append(sr_max)
+
+        pos_min, pos_max = db.execute(
+            select(
+                func.min(POSTransaction.occurred_at),
+                func.max(POSTransaction.occurred_at),
+            ).where(POSTransaction.store_id == store_id)
+        ).one()
+        if pos_min is not None:
+            min_candidates.append(pos_min.date())
+        if pos_max is not None:
+            max_candidates.append(pos_max.date())
+
+        tgt_min, tgt_max = db.execute(
+            select(func.min(SalesTarget.target_date), func.max(SalesTarget.target_date)).where(
+                SalesTarget.store_id == store_id
+            )
+        ).one()
+        if tgt_min is not None:
+            min_candidates.append(tgt_min)
+        if tgt_max is not None:
+            max_candidates.append(tgt_max)
+
+        return tz_name, {
+            "min_date": min(min_candidates).isoformat() if min_candidates else None,
+            "max_date": max(max_candidates).isoformat() if max_candidates else None,
+        }
+
+    @staticmethod
+    def _enrich_inventory_rows(
+        db: Session, store_id: uuid.UUID, rows: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Attach SKU product names and warehouse names to inventory balance rows."""
+        from app.models.sku import SKU
+        from app.models.warehouse import Warehouse
+
+        if not rows:
+            return []
+
+        sku_ids = {r["sku_id"] for r in rows if r.get("sku_id") is not None}
+        wh_ids = {r["warehouse_id"] for r in rows if r.get("warehouse_id") is not None}
+
+        skus = (
+            {
+                s.id: s
+                for s in db.scalars(
+                    select(SKU).where(SKU.store_id == store_id, SKU.id.in_(sku_ids))
+                ).all()
+            }
+            if sku_ids
+            else {}
+        )
+        warehouses = (
+            {
+                w.id: w
+                for w in db.scalars(
+                    select(Warehouse).where(
+                        Warehouse.store_id == store_id, Warehouse.id.in_(wh_ids)
+                    )
+                ).all()
+            }
+            if wh_ids
+            else {}
+        )
+
+        enriched: list[dict[str, Any]] = []
+        for row in rows:
+            raw_sku_id = row.get("sku_id")
+            raw_wh_id = row.get("warehouse_id")
+            sku = skus.get(raw_sku_id) if raw_sku_id is not None else None
+            wh = warehouses.get(raw_wh_id) if raw_wh_id is not None else None
+            avail = int(row.get("available_quantity", 0) or 0)
+            reorder_level = sku.reorder_level if sku is not None else None
+            threshold = reorder_level if isinstance(reorder_level, int) else 10
+            if avail <= 0:
+                stock_status = "out_of_stock"
+            elif avail <= threshold:
+                stock_status = "low_stock"
+            else:
+                stock_status = "in_stock"
+
+            enriched.append(
+                {
+                    **row,
+                    "sku_code": sku.sku_code if sku is not None else None,
+                    "product_name": sku.name if sku is not None else None,
+                    "category": sku.category if sku is not None else None,
+                    "reorder_level": reorder_level,
+                    "catalog_missing": sku is None,
+                    "warehouse_code": wh.code if wh is not None else None,
+                    "warehouse_name": wh.name if wh is not None else None,
+                    "stock_status": stock_status,
+                }
+            )
+        return enriched
+
+    @staticmethod
     def _execute_simulated_read(
         db: Session,
         tool_name: str,
@@ -263,14 +388,30 @@ class CopilotToolCatalog:
 
         if tool_name == "sim.pos.get_daily_summary":
             days = int(arguments.get("days", 7))
-            start = date.fromisoformat(arguments["start_date"]) if "start_date" in arguments else (
-                today - timedelta(days=days - 1)
+            start = (
+                CopilotToolCatalog._parse_iso_date(arguments["start_date"], field_name="start_date")
+                if "start_date" in arguments
+                else (today - timedelta(days=days - 1))
             )
-            end = date.fromisoformat(arguments["end_date"]) if "end_date" in arguments else today
+            end = (
+                CopilotToolCatalog._parse_iso_date(arguments["end_date"], field_name="end_date")
+                if "end_date" in arguments
+                else today
+            )
+            if end < start:
+                raise CopilotValidationError("The end date must be on or after the start date.")
             rows = SimulatedPOSAdapter(db).get_daily_summary(
                 store_id=store_id, start_date=start, end_date=end
             )
-            return {"rows": rows, "start_date": start.isoformat(), "end_date": end.isoformat()}
+            tz_name, available_range = CopilotToolCatalog._get_sales_date_range(db, store_id)
+            return {
+                "rows": rows,
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+                "timezone": tz_name,
+                "has_records": len(rows) > 0,
+                "available_date_range": available_range,
+            }
 
         if tool_name == "sim.pos.list_transactions":
             rows = SimulatedPOSAdapter(db).list_transactions(store_id=store_id)
@@ -278,26 +419,51 @@ class CopilotToolCatalog:
 
         if tool_name == "sim.pos.get_sku_sales":
             days = int(arguments.get("days", 7))
-            start = today - timedelta(days=days - 1)
-            rows = SimulatedPOSAdapter(db).get_sku_sales(
-                store_id=store_id, start_date=start, end_date=today
+            start = (
+                CopilotToolCatalog._parse_iso_date(arguments["start_date"], field_name="start_date")
+                if "start_date" in arguments
+                else (today - timedelta(days=days - 1))
             )
-            return {"rows": rows}
+            end = (
+                CopilotToolCatalog._parse_iso_date(arguments["end_date"], field_name="end_date")
+                if "end_date" in arguments
+                else today
+            )
+            if end < start:
+                raise CopilotValidationError("The end date must be on or after the start date.")
+            rows = SimulatedPOSAdapter(db).get_sku_sales(
+                store_id=store_id, start_date=start, end_date=end
+            )
+            return {
+                "rows": rows,
+                "start_date": start.isoformat(),
+                "end_date": end.isoformat(),
+            }
 
         if tool_name == "sim.wms.list_inventory":
             rows = SimulatedWMSAdapter(db).list_inventory(store_id=store_id)
-            return {"rows": rows}
+            enriched = CopilotToolCatalog._enrich_inventory_rows(db, store_id, rows)
+            return {"rows": enriched}
 
         if tool_name == "sim.wms.list_movements":
             rows = SimulatedWMSAdapter(db).list_movements(store_id=store_id)
             return {"rows": rows[:50]}
 
+        if tool_name == "sim.erp.list_suppliers":
+            rows = SimulatedERPAdapter(db).list_suppliers(store_id=store_id)
+            return {"rows": rows}
+
         if tool_name == "sim.erp.list_purchase_orders":
+            overdue_only = bool(arguments.get("overdue_only", False))
             rows = SimulatedERPAdapter(db).list_purchase_orders(
                 store_id=store_id,
-                overdue_only=bool(arguments.get("overdue_only", False)),
+                overdue_only=overdue_only,
             )
-            return {"rows": rows}
+            return {
+                "rows": rows,
+                "overdue_only": overdue_only,
+                "reference_time": sim_now.isoformat(),
+            }
 
         if tool_name == "sim.erp.list_requisitions":
             rows = SimulatedERPAdapter(db).list_requisitions(store_id=store_id)
@@ -439,10 +605,24 @@ class CopilotToolCatalog:
         return [
             GovernedToolEntry(
                 name="sim.pos.get_daily_summary",
-                description="Get daily POS sales totals and daily sales targets (MON-01).",
+                description=(
+                    "Get daily POS sales totals and daily sales targets (MON-01). "
+                    "Supports exact historical queries via start_date and end_date (YYYY-MM-DD), "
+                    "or recent days via days."
+                ),
                 parameters_schema={
                     "type": "object",
-                    "properties": {"days": {"type": "integer", "minimum": 1, "maximum": 30}},
+                    "properties": {
+                        "days": {"type": "integer", "minimum": 1, "maximum": 30},
+                        "start_date": {
+                            "type": "string",
+                            "description": "Exact start date in YYYY-MM-DD format.",
+                        },
+                        "end_date": {
+                            "type": "string",
+                            "description": "Exact end date in YYYY-MM-DD format.",
+                        },
+                    },
                 },
                 classification="read_only",
                 source="simulated_adapter",
@@ -456,17 +636,34 @@ class CopilotToolCatalog:
             ),
             GovernedToolEntry(
                 name="sim.pos.get_sku_sales",
-                description="Get SKU-level sales quantities and revenue.",
+                description=(
+                    "Get SKU-level sales quantities and revenue. "
+                    "Supports start_date and end_date (YYYY-MM-DD) or recent days."
+                ),
                 parameters_schema={
                     "type": "object",
-                    "properties": {"days": {"type": "integer", "minimum": 1, "maximum": 30}},
+                    "properties": {
+                        "days": {"type": "integer", "minimum": 1, "maximum": 30},
+                        "start_date": {
+                            "type": "string",
+                            "description": "Exact start date in YYYY-MM-DD format.",
+                        },
+                        "end_date": {
+                            "type": "string",
+                            "description": "Exact end date in YYYY-MM-DD format.",
+                        },
+                    },
                 },
                 classification="read_only",
                 source="simulated_adapter",
             ),
             GovernedToolEntry(
                 name="sim.wms.list_inventory",
-                description="List current warehouse/shelf/backroom inventory balances (MON-02).",
+                description=(
+                    "List current warehouse/shelf/backroom inventory balances enriched with "
+                    "product names, SKU codes, warehouse names, reorder levels, and stock status "
+                    "(MON-02)."
+                ),
                 parameters_schema={"type": "object", "properties": {}},
                 classification="read_only",
                 source="simulated_adapter",
@@ -474,6 +671,16 @@ class CopilotToolCatalog:
             GovernedToolEntry(
                 name="sim.wms.list_movements",
                 description="List recent warehouse stock movements.",
+                parameters_schema={"type": "object", "properties": {}},
+                classification="read_only",
+                source="simulated_adapter",
+            ),
+            GovernedToolEntry(
+                name="sim.erp.list_suppliers",
+                description=(
+                    "List suppliers for the store including supplier_code, name, lead_time_days, "
+                    "and is_active status. Always check this before recommending a supplier."
+                ),
                 parameters_schema={"type": "object", "properties": {}},
                 classification="read_only",
                 source="simulated_adapter",

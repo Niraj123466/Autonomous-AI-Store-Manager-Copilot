@@ -69,6 +69,18 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
   return nodes;
 }
 
+function parseTableRow(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  return trimmed.split("|").map((cell) => cell.trim());
+}
+
+function isTableSeparator(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed.includes("-")) return false;
+  const cells = parseTableRow(trimmed);
+  return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell));
+}
+
 export function SafeMarkdown({ content }: { content: string }) {
   const lines = content.replace(/\r\n/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
@@ -103,6 +115,13 @@ export function SafeMarkdown({ content }: { content: string }) {
       continue;
     }
 
+    // Horizontal rule (---, ***, ___)
+    if (/^([-*_])\1{2,}$/.test(line.trim())) {
+      blocks.push(<hr key={`hr-${i}`} className="my-2 border-slate-200" />);
+      i += 1;
+      continue;
+    }
+
     // Headings (# .. ####)
     const headingMatch = /^(#{1,4})\s+(.+)$/.exec(line.trim());
     if (headingMatch) {
@@ -120,6 +139,52 @@ export function SafeMarkdown({ content }: { content: string }) {
         </div>
       );
       i += 1;
+      continue;
+    }
+
+    // GFM pipe table (header row + | --- | separator + optional body rows)
+    if (
+      line.includes("|") &&
+      i + 1 < lines.length &&
+      lines[i + 1].includes("|") &&
+      isTableSeparator(lines[i + 1])
+    ) {
+      const headers = parseTableRow(line);
+      i += 2; // skip header & separator
+      const rows: string[][] = [];
+      while (i < lines.length && lines[i].trim() && lines[i].includes("|")) {
+        rows.push(parseTableRow(lines[i]));
+        i += 1;
+      }
+      blocks.push(
+        <div key={`tbl-${i}`} className="my-2 overflow-x-auto rounded-lg border border-slate-200">
+          <table className="min-w-full border-collapse text-left text-xs">
+            <thead className="bg-slate-100 text-slate-700">
+              <tr>
+                {headers.map((h, idx) => (
+                  <th
+                    key={`th-${i}-${idx}`}
+                    className="border-b border-slate-200 px-3 py-1.5 font-semibold"
+                  >
+                    {renderInline(h, `th-${i}-${idx}`)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 bg-white">
+              {rows.map((row, rIdx) => (
+                <tr key={`tr-${i}-${rIdx}`}>
+                  {headers.map((_h, cIdx) => (
+                    <td key={`td-${i}-${rIdx}-${cIdx}`} className="px-3 py-1.5 text-slate-800">
+                      {renderInline(row[cIdx] ?? "", `td-${i}-${rIdx}-${cIdx}`)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
       continue;
     }
 
@@ -163,6 +228,7 @@ export function SafeMarkdown({ content }: { content: string }) {
       i < lines.length &&
       lines[i].trim() &&
       !lines[i].trim().startsWith("```") &&
+      !/^([-*_])\1{2,}$/.test(lines[i].trim()) &&
       !/^(#{1,4})\s+/.test(lines[i].trim()) &&
       !/^\s*[-*]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i])

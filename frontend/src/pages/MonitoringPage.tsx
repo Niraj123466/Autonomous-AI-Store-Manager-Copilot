@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Play } from "lucide-react";
+import { ApiError } from "../api/client";
 import * as monApi from "../api/monitoring";
 import { EmptyState } from "../components/common/EmptyState";
 import { ErrorBanner } from "../components/common/ErrorBanner";
@@ -14,6 +15,7 @@ export function MonitoringPage() {
   const [statusFilter, setStatusFilter] = useState<string>("");
   const [selectedFinding, setSelectedFinding] = useState<MonitoringFindingOut | null>(null);
   const [actionNote, setActionNote] = useState("");
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const findingsQuery = useQuery({
     queryKey: ["findings", activeStoreId, statusFilter],
@@ -26,9 +28,13 @@ export function MonitoringPage() {
   const runMutation = useMutation({
     mutationFn: () => monApi.triggerMonitoringRun(activeStoreId!),
     onSuccess: () => {
+      setActionError(null);
       queryClient.invalidateQueries({ queryKey: ["findings", activeStoreId] });
       queryClient.invalidateQueries({ queryKey: ["monitoring-state", activeStoreId] });
       queryClient.invalidateQueries({ queryKey: ["priorities", activeStoreId] });
+    },
+    onError: (err) => {
+      setActionError(err instanceof ApiError ? err.message : "Failed to run monitoring scan.");
     },
   });
 
@@ -47,10 +53,14 @@ export function MonitoringPage() {
       return monApi.resolveFinding(activeStoreId!, findingId, note);
     },
     onSuccess: (updated) => {
+      setActionError(null);
       setSelectedFinding(updated);
       setActionNote("");
       queryClient.invalidateQueries({ queryKey: ["findings", activeStoreId] });
       queryClient.invalidateQueries({ queryKey: ["priorities", activeStoreId] });
+    },
+    onError: (err) => {
+      setActionError(err instanceof ApiError ? err.message : "Finding action failed.");
     },
   });
 
@@ -64,7 +74,7 @@ export function MonitoringPage() {
         <div>
           <h1 className="text-xl font-semibold text-slate-900">Proactive Monitoring</h1>
           <p className="text-sm text-slate-500">
-            Findings for MON-01 through MON-05 with evidence and lifecycle actions.
+            Findings for MON-01, 05, 07, 09, and 10 with evidence and lifecycle actions.
           </p>
         </div>
 
@@ -94,6 +104,7 @@ export function MonitoringPage() {
         </div>
       </div>
 
+      {actionError && <ErrorBanner message={actionError} />}
       {findingsQuery.error && (
         <ErrorBanner
           message="Failed to load monitoring findings."
@@ -107,8 +118,16 @@ export function MonitoringPage() {
             findingsQuery.data.map((finding) => (
               <div
                 key={finding.id}
+                role="button"
+                tabIndex={0}
                 onClick={() => setSelectedFinding(finding)}
-                className={`cursor-pointer rounded-xl border bg-white p-4 transition-colors ${
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    setSelectedFinding(finding);
+                  }
+                }}
+                className={`cursor-pointer rounded-xl border bg-white p-4 transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500 ${
                   selectedFinding?.id === finding.id
                     ? "border-indigo-500 ring-1 ring-indigo-500"
                     : "border-slate-200 hover:border-slate-300"
@@ -168,6 +187,7 @@ export function MonitoringPage() {
                 <div className="space-y-3 border-t border-slate-200 pt-4">
                   <input
                     type="text"
+                    aria-label="Action note"
                     value={actionNote}
                     onChange={(e) => setActionNote(e.target.value)}
                     placeholder="Optional note..."

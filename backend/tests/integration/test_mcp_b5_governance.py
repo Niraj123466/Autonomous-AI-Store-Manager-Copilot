@@ -343,9 +343,11 @@ def test_circuit_breaker_recovery_server_health_and_audit(db_session: Session) -
 
 
 def test_concurrent_health_updates_row_locked(
-    test_database_url: str,
+    test_database_url: str | None,
 ) -> None:
     """Verify two concurrent transactions updating health serialize without losing counts."""
+    if not test_database_url:
+        pytest.skip("TEST_DATABASE_URL not set; skipping PostgreSQL integration test.")
     from conftest import _truncate_test_database
 
     engine = create_engine(test_database_url, pool_pre_ping=True)

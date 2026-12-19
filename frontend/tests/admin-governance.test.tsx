@@ -79,4 +79,21 @@ describe("Audit Logs, MCP Governance & User Management", () => {
     expect(firstCellText).not.toBe("");
     expect(firstCellText).not.toBe("—");
   });
+
+  it("disables Create Manager and shows guidance when organization has zero stores (UI-011)", async () => {
+    mockFetch((url) => {
+      if (url.endsWith("/api/v1/auth/me")) return jsonResponse(ADMIN_USER);
+      if (url.endsWith("/api/v1/stores")) return jsonResponse({ items: [] });
+      if (url.includes("/api/v1/admin/users")) return jsonResponse({ items: [] });
+      return jsonResponse({});
+    });
+
+    renderApp(["/users"], ADMIN_USER);
+    const submitBtn = await screen.findByRole("button", { name: "Create Manager" });
+    expect(submitBtn).toBeDisabled();
+    expect(screen.getByLabelText("Assign Store")).toBeDisabled();
+    expect(
+      screen.getByText(/No stores exist in your organization yet/i),
+    ).toBeInTheDocument();
+  });
 });

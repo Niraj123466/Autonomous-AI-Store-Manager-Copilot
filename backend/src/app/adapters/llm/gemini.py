@@ -163,7 +163,7 @@ class GeminiLLMProvider(LLMProvider):
         system_instruction: str,
         timeout_seconds: float | None = None,
     ) -> LLMToolResult:
-        tool_decls: list[types.Tool] = []
+        tool_decls: types.ToolListUnion | None = None
         if tools:
             declarations = [
                 types.FunctionDeclaration(
@@ -177,7 +177,7 @@ class GeminiLLMProvider(LLMProvider):
 
         config = types.GenerateContentConfig(
             system_instruction=system_instruction,
-            tools=tool_decls or None,
+            tools=tool_decls,
             temperature=0.2,
         )
         response = self._call_with_retries(

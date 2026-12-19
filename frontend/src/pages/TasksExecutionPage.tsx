@@ -200,14 +200,34 @@ export function TasksExecutionPage() {
       {tab === "jobs" && (
         <div className="space-y-3">
           {jobsQuery.data?.length ? (
-            jobsQuery.data.map((job) => (
+            jobsQuery.data.map((job) => {
+              const targetRef =
+                job.linked_task_id ??
+                job.linked_ticket_id ??
+                (typeof job.payload_json?.task_ref === "string"
+                  ? job.payload_json.task_ref
+                  : undefined);
+              const createdLabel = (() => {
+                const d = new Date(job.created_at);
+                return Number.isNaN(d.getTime()) ? job.created_at : d.toLocaleString();
+              })();
+              return (
               <div key={job.id} className="rounded-xl border border-slate-200 bg-white p-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-semibold text-indigo-600">
                       {job.activity_code} ({job.classification})
                     </span>
                     <StatusBadge label={job.status} />
+                    <span className="font-mono text-[11px] text-slate-400">
+                      #{job.id.slice(0, 8)}
+                    </span>
+                    {targetRef && (
+                      <span className="truncate text-[11px] text-slate-500">
+                        Target: {targetRef.slice(0, 18)}
+                      </span>
+                    )}
+                    <span className="text-[11px] text-slate-400">{createdLabel}</span>
                   </div>
                   {job.status === "reconciliation_required" && (
                     <div className="flex gap-2">
@@ -241,7 +261,8 @@ export function TasksExecutionPage() {
                   </pre>
                 )}
               </div>
-            ))
+              );
+            })
           ) : (
             <EmptyState title="No execution jobs" description="No autonomous execution jobs found." />
           )}
@@ -259,8 +280,13 @@ export function TasksExecutionPage() {
                 <div>
                   <div className="font-medium text-slate-900">{task.title}</div>
                   <div className="text-xs text-slate-500">
-                    {task.task_type} • Escalation level: {task.escalation_level}
-                    {task.due_at ? ` • Due: ${task.due_at}` : ""}
+                    {[
+                      task.task_ref || task.task_type,
+                      `Escalation level: ${task.escalation_level}`,
+                      task.due_at ? `Due: ${task.due_at}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" • ")}
                   </div>
                 </div>
                 <div className="flex gap-2">
@@ -285,7 +311,9 @@ export function TasksExecutionPage() {
               >
                 <div>
                   <div className="font-medium text-slate-900">{ticket.title}</div>
-                  <div className="text-xs text-slate-500">Queue: {ticket.queue}</div>
+                  <div className="text-xs text-slate-500">
+                    Queue: {ticket.assigned_queue ?? ticket.queue ?? "—"}
+                  </div>
                 </div>
                 <div className="flex gap-2">
                   <StatusBadge label={ticket.priority} />

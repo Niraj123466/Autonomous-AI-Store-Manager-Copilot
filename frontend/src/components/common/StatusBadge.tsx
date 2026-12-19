@@ -9,9 +9,11 @@ const TONE_CLASSES: Record<BadgeTone, string> = {
 };
 
 export function inferBadgeTone(value: string): BadgeTone {
-  const normalized = value.toLowerCase();
+  const normalized = value.toLowerCase().replace(/^exec:\s*/, "").trim();
   if (
-    ["active", "healthy", "approved", "completed", "resolved", "ok"].includes(normalized)
+    ["active", "healthy", "approved", "completed", "resolved", "ok", "success"].includes(
+      normalized
+    )
   ) {
     return "green";
   }
@@ -32,9 +34,16 @@ export function inferBadgeTone(value: string): BadgeTone {
     return "amber";
   }
   if (
-    ["critical", "high", "rejected", "failed", "unreachable", "expired", "blocked"].includes(
-      normalized
-    )
+    [
+      "critical",
+      "high",
+      "rejected",
+      "failed",
+      "failure",
+      "unreachable",
+      "expired",
+      "blocked",
+    ].includes(normalized)
   ) {
     return "red";
   }

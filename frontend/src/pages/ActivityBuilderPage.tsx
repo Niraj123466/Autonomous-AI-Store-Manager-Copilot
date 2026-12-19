@@ -141,7 +141,7 @@ export function ActivityBuilderPage() {
     for (const [colStr, list] of Object.entries(columns)) {
       const col = Number(colStr);
       list.forEach((s, rowIdx) => {
-        pos[s.step_key] = { x: 24 + col * 240, y: 24 + rowIdx * 110 };
+        pos[s.step_key] = { x: 16 + col * 204, y: 20 + rowIdx * 110 };
       });
     }
     return pos;
@@ -519,16 +519,16 @@ export function ActivityBuilderPage() {
         </aside>
 
         {/* Center: Visual DAG Canvas */}
-        <section className="flex flex-col rounded-xl border border-slate-200 bg-white p-3 lg:col-span-5">
+        <section className="flex flex-col rounded-xl border border-slate-200 bg-white p-3 lg:col-span-6">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
-            <div className="flex items-center gap-2">
-              <label htmlFor="wf-key-input" className="text-xs font-medium text-slate-600">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <label htmlFor="wf-key-input" className="shrink-0 text-xs font-medium text-slate-600">
                 Key:
               </label>
               <input
                 id="wf-key-input"
                 type="text"
-                className="rounded border border-slate-300 px-2 py-1 text-xs font-mono"
+                className="w-56 min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 font-mono text-xs sm:max-w-xs"
                 value={workflowKey}
                 onChange={(e) => {
                   setWorkflowKey(e.target.value);
@@ -609,14 +609,14 @@ export function ActivityBuilderPage() {
                 Add capabilities or conditions from the left palette, or describe a workflow above.
               </div>
             ) : (
-              <div className="relative min-h-[340px] min-w-[680px]">
+              <div className="relative min-h-[340px] min-w-[440px]">
                 <svg className="pointer-events-none absolute inset-0 h-full w-full">
                   {steps.flatMap((s) =>
                     s.depends_on.map((dep) => {
                       const from = nodePositions[dep];
                       const to = nodePositions[s.step_key];
                       if (!from || !to) return null;
-                      const x1 = from.x + 190;
+                      const x1 = from.x + 176;
                       const y1 = from.y + 34;
                       const x2 = to.x;
                       const y2 = to.y + 34;
@@ -647,7 +647,7 @@ export function ActivityBuilderPage() {
                           setSelectedStepKey(s.step_key);
                         }
                       }}
-                      className={`absolute w-48 cursor-pointer rounded-lg border bg-white p-2.5 shadow-xs transition-colors ${
+                      className={`absolute w-44 cursor-pointer rounded-lg border bg-white p-2.5 shadow-xs transition-colors ${
                         isSelected
                           ? "border-indigo-600 ring-2 ring-indigo-100"
                           : "border-slate-300 hover:border-indigo-400"
@@ -722,7 +722,7 @@ export function ActivityBuilderPage() {
         </section>
 
         {/* Right: Step Inspector */}
-        <aside className="rounded-xl border border-slate-200 bg-white p-3 lg:col-span-4">
+        <aside className="rounded-xl border border-slate-200 bg-white p-3 lg:col-span-3">
           <h2 className="mb-2 text-sm font-semibold text-slate-800">Step Configuration</h2>
           {!selectedStep ? (
             <p className="text-xs text-slate-500">Select a node on the canvas to configure it.</p>
@@ -735,8 +735,11 @@ export function ActivityBuilderPage() {
               )}
 
               <div>
-                <label className="mb-1 block font-medium text-slate-700">Step Key</label>
+                <label htmlFor="step-key-input" className="mb-1 block font-medium text-slate-700">
+                  Step Key
+                </label>
                 <input
+                  id="step-key-input"
                   type="text"
                   className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
                   value={selectedStep.step_key}
@@ -752,8 +755,14 @@ export function ActivityBuilderPage() {
 
               {selectedStep.step_type === "capability" && (
                 <div>
-                  <label className="mb-1 block font-medium text-slate-700">Capability</label>
+                  <label
+                    htmlFor="step-capability-select"
+                    className="mb-1 block font-medium text-slate-700"
+                  >
+                    Capability
+                  </label>
                   <select
+                    id="step-capability-select"
                     className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
                     value={selectedStep.capability_key ?? ""}
                     onChange={(e) =>
@@ -853,16 +862,22 @@ export function ActivityBuilderPage() {
 
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="mb-1 block font-medium text-slate-700">On Failure</label>
+                  <label htmlFor="step-on-failure" className="mb-1 block font-medium text-slate-700">
+                    On Failure
+                  </label>
                   <select
+                    id="step-on-failure"
                     aria-label="On Failure"
                     className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
                     value={selectedStep.on_failure ?? "fail_fast"}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      const nextMode = e.target.value as WorkflowStepSpec["on_failure"];
                       handleUpdateSelectedStep({
-                        on_failure: e.target.value as WorkflowStepSpec["on_failure"],
-                      })
-                    }
+                        on_failure: nextMode,
+                        fallback_step_key:
+                          nextMode === "fallback" ? selectedStep.fallback_step_key : undefined,
+                      });
+                    }}
                   >
                     <option value="fail_fast">Fail Fast</option>
                     <option value="continue_on_error">Continue on Error</option>
@@ -870,8 +885,11 @@ export function ActivityBuilderPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="mb-1 block font-medium text-slate-700">Max Retries</label>
+                  <label htmlFor="step-max-retries" className="mb-1 block font-medium text-slate-700">
+                    Max Retries
+                  </label>
                   <input
+                    id="step-max-retries"
                     type="number"
                     min={0}
                     max={5}
@@ -888,6 +906,36 @@ export function ActivityBuilderPage() {
                   />
                 </div>
               </div>
+              {selectedStep.on_failure === "fallback" && (
+                <div>
+                  <label
+                    htmlFor="step-fallback-select"
+                    className="mb-1 block font-medium text-slate-700"
+                  >
+                    Fallback Step
+                  </label>
+                  <select
+                    id="step-fallback-select"
+                    aria-label="Fallback Step"
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
+                    value={selectedStep.fallback_step_key ?? ""}
+                    onChange={(e) =>
+                      handleUpdateSelectedStep({
+                        fallback_step_key: e.target.value || undefined,
+                      })
+                    }
+                  >
+                    <option value="">-- Select fallback step --</option>
+                    {steps
+                      .filter((s) => s.step_key !== selectedStep.step_key)
+                      .map((s) => (
+                        <option key={s.step_key} value={s.step_key}>
+                          {s.step_key}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
             </div>
           )}
         </aside>

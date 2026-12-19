@@ -5,9 +5,9 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-store_manager}
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_local_dev}
-      APP_RUNTIME_PASSWORD: ${APP_RUNTIME_PASSWORD:-app_runtime_local_dev}
-      ANALYTICS_READONLY_PASSWORD: ${ANALYTICS_READONLY_PASSWORD:-analytics_readonly_local_dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      APP_RUNTIME_PASSWORD: ${APP_RUNTIME_PASSWORD:?Set APP_RUNTIME_PASSWORD in .env}
+      ANALYTICS_READONLY_PASSWORD: ${ANALYTICS_READONLY_PASSWORD:?Set ANALYTICS_READONLY_PASSWORD in .env}
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     volumes:
@@ -28,10 +28,10 @@ services:
         condition: service_healthy
     environment:
       APP_ENV: ${APP_ENV:-development}
-      MIGRATION_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres_local_dev}@postgres:5432/${POSTGRES_DB:-store_manager}
-      DATABASE_URL: postgresql+psycopg://app_runtime:${APP_RUNTIME_PASSWORD:-app_runtime_local_dev}@postgres:5432/${POSTGRES_DB:-store_manager}
-      ANALYTICS_DATABASE_URL: postgresql+psycopg://analytics_readonly:${ANALYTICS_READONLY_PASSWORD:-analytics_readonly_local_dev}@postgres:5432/${POSTGRES_DB:-store_manager}
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-insecure-change-me-32-bytes-minimum}
+      MIGRATION_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-store_manager}
+      DATABASE_URL: postgresql+psycopg://app_runtime:${APP_RUNTIME_PASSWORD:?Set APP_RUNTIME_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-store_manager}
+      ANALYTICS_DATABASE_URL: postgresql+psycopg://analytics_readonly:${ANALYTICS_READONLY_PASSWORD:?Set ANALYTICS_READONLY_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-store_manager}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY (min 32 random chars) in .env}
     command: ["alembic", "upgrade", "head"]
 
   backend:
@@ -45,10 +45,10 @@ services:
         condition: service_completed_successfully
     environment:
       APP_ENV: ${APP_ENV:-development}
-      MIGRATION_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres_local_dev}@postgres:5432/${POSTGRES_DB:-store_manager}
-      DATABASE_URL: postgresql+psycopg://app_runtime:${APP_RUNTIME_PASSWORD:-app_runtime_local_dev}@postgres:5432/${POSTGRES_DB:-store_manager}
-      ANALYTICS_DATABASE_URL: postgresql+psycopg://analytics_readonly:${ANALYTICS_READONLY_PASSWORD:-analytics_readonly_local_dev}@postgres:5432/${POSTGRES_DB:-store_manager}
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-insecure-change-me-32-bytes-minimum}
+      MIGRATION_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-store_manager}
+      DATABASE_URL: postgresql+psycopg://app_runtime:${APP_RUNTIME_PASSWORD:?Set APP_RUNTIME_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-store_manager}
+      ANALYTICS_DATABASE_URL: postgresql+psycopg://analytics_readonly:${ANALYTICS_READONLY_PASSWORD:?Set ANALYTICS_READONLY_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-store_manager}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY (min 32 random chars) in .env}
       ACCESS_TOKEN_TTL_MINUTES: ${ACCESS_TOKEN_TTL_MINUTES:-15}
       REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-7}
       BOOTSTRAP_ORG_CODE: ${BOOTSTRAP_ORG_CODE:-org-primary}
@@ -90,10 +90,10 @@ services:
         condition: service_completed_successfully
     environment:
       APP_ENV: ${APP_ENV:-development}
-      MIGRATION_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres_local_dev}@postgres:5432/${POSTGRES_DB:-store_manager}
-      DATABASE_URL: postgresql+psycopg://app_runtime:${APP_RUNTIME_PASSWORD:-app_runtime_local_dev}@postgres:5432/${POSTGRES_DB:-store_manager}
-      ANALYTICS_DATABASE_URL: postgresql+psycopg://analytics_readonly:${ANALYTICS_READONLY_PASSWORD:-analytics_readonly_local_dev}@postgres:5432/${POSTGRES_DB:-store_manager}
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-insecure-change-me-32-bytes-minimum}
+      MIGRATION_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-store_manager}
+      DATABASE_URL: postgresql+psycopg://app_runtime:${APP_RUNTIME_PASSWORD:?Set APP_RUNTIME_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-store_manager}
+      ANALYTICS_DATABASE_URL: postgresql+psycopg://analytics_readonly:${ANALYTICS_READONLY_PASSWORD:?Set ANALYTICS_READONLY_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-store_manager}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY (min 32 random chars) in .env}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
       EXECUTION_WORKER_LEASE_SECONDS: ${EXECUTION_WORKER_LEASE_SECONDS:-120}

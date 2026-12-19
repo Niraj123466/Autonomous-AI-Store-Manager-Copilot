@@ -2,7 +2,7 @@
 
 import uuid
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
@@ -39,7 +39,7 @@ class ResolvedAutonomousPolicy:
     """Resolved policy model alongside its precedence source."""
 
     policy_key: str
-    source: str  # 'store' | 'organization' | 'default'
+    source: Literal["store", "organization", "default"]
     model: BaseModel
 
 

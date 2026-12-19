@@ -95,9 +95,19 @@ class Settings(BaseSettings):
     def validate_startup(self) -> None:
         """Validate critical security/configuration invariants before serving traffic."""
         if self.app_env == "production":
+            secret_lower = self.jwt_secret_key.strip().lower()
+            insecure_jwt_markers = (
+                "dev-only-insecure",
+                "change-me",
+                "change_me",
+                "changeme",
+                "placeholder",
+                "replace-with",
+                "replace_with",
+            )
             if (
-                self.jwt_secret_key == "dev-only-insecure-change-me-32-bytes-minimum"
-                or len(self.jwt_secret_key.strip()) < 32
+                len(self.jwt_secret_key.strip()) < 32
+                or any(marker in secret_lower for marker in insecure_jwt_markers)
             ):
                 raise ValueError(
                     "JWT_SECRET_KEY must be set to a unique random secret of at least "
@@ -107,6 +117,37 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "ANALYTICS_DATABASE_URL must be configured when APP_ENV=production."
                 )
+            insecure_db_passwords = frozenset(
+                {
+                    "",
+                    "postgres",
+                    "app_runtime",
+                    "analytics_readonly",
+                    "postgres_local_dev",
+                    "app_runtime_local_dev",
+                    "analytics_readonly_local_dev",
+                    "password",
+                    "changeme",
+                    "change_me",
+                }
+            )
+            for field_name, raw_url in (
+                ("MIGRATION_DATABASE_URL", self.migration_database_url),
+                ("DATABASE_URL", self.database_url),
+                ("ANALYTICS_DATABASE_URL", self.analytics_database_url),
+            ):
+                parsed = _parse_postgres_url(raw_url, field_name=field_name)
+                pw = (parsed.password or "").strip().lower()
+                if (
+                    pw in insecure_db_passwords
+                    or "change_me" in pw
+                    or "change-me" in pw
+                    or "local_dev" in pw
+                ):
+                    raise ValueError(
+                        f"{field_name} must use a strong, non-default password "
+                        "when APP_ENV=production."
+                    )
         elif not self.jwt_secret_key.strip():
             raise ValueError("JWT_SECRET_KEY must not be empty.")
 

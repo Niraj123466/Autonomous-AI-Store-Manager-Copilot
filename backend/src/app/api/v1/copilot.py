@@ -49,9 +49,10 @@ def create_conversation(
     service: Annotated[CopilotService, Depends(get_copilot_service)],
 ) -> ConversationOut:
     conv = service.create_conversation(db, ctx, payload)
-    db.commit()
     db.refresh(conv)
-    return ConversationOut.model_validate(conv)
+    out = ConversationOut.model_validate(conv)
+    db.commit()
+    return out
 
 
 @router.get("/conversations", response_model=list[ConversationOut])
