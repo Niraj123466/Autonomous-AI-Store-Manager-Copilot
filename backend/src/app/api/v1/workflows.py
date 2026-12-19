@@ -100,8 +100,8 @@ def create_workflow_trigger(
         default_input_json=body.default_input_json,
         cooldown_seconds=body.cooldown_seconds,
     )
-    db.commit()
     db.refresh(trig)
+    db.commit()
     return WorkflowTriggerRead.model_validate(trig)
 
 
@@ -121,8 +121,8 @@ def update_workflow_trigger(
         event_filter_json=body.event_filter_json,
         default_input_json=body.default_input_json,
     )
-    db.commit()
     db.refresh(trig)
+    db.commit()
     return WorkflowTriggerRead.model_validate(trig)
 
 
@@ -133,8 +133,8 @@ def enable_workflow_trigger(
     db: Annotated[Session, Depends(get_db)],
 ) -> WorkflowTriggerRead:
     trig = WorkflowTriggerService(db).set_trigger_enabled(ctx, trigger_id, enabled=True)
-    db.commit()
     db.refresh(trig)
+    db.commit()
     return WorkflowTriggerRead.model_validate(trig)
 
 
@@ -145,8 +145,8 @@ def disable_workflow_trigger(
     db: Annotated[Session, Depends(get_db)],
 ) -> WorkflowTriggerRead:
     trig = WorkflowTriggerService(db).set_trigger_enabled(ctx, trigger_id, enabled=False)
-    db.commit()
     db.refresh(trig)
+    db.commit()
     return WorkflowTriggerRead.model_validate(trig)
 
 
@@ -210,8 +210,8 @@ def cancel_workflow_execution(
     exe = WorkflowService(db).cancel_execution(
         ctx, execution_id, reason=body.reason if body else None
     )
-    db.commit()
     db.refresh(exe)
+    db.commit()
     return WorkflowExecutionRead.model_validate(exe)
 
 
@@ -260,8 +260,8 @@ def create_workflow_draft(
         store_id=body.store_id,
         activity_version_id=body.activity_version_id,
     )
-    db.commit()
     db.refresh(wf)
+    db.commit()
     return WorkflowDefinitionRead.model_validate(wf)
 
 
@@ -291,8 +291,8 @@ def publish_workflow(
     db: Annotated[Session, Depends(get_db)],
 ) -> WorkflowDefinitionRead:
     wf = WorkflowService(db).publish_definition(ctx, workflow_id)
-    db.commit()
     db.refresh(wf)
+    db.commit()
     return WorkflowDefinitionRead.model_validate(wf)
 
 
@@ -303,8 +303,8 @@ def disable_workflow(
     db: Annotated[Session, Depends(get_db)],
 ) -> WorkflowDefinitionRead:
     wf = WorkflowService(db).set_definition_status(ctx, workflow_id, target_status="disabled")
-    db.commit()
     db.refresh(wf)
+    db.commit()
     return WorkflowDefinitionRead.model_validate(wf)
 
 
@@ -315,8 +315,8 @@ def archive_workflow(
     db: Annotated[Session, Depends(get_db)],
 ) -> WorkflowDefinitionRead:
     wf = WorkflowService(db).set_definition_status(ctx, workflow_id, target_status="archived")
-    db.commit()
     db.refresh(wf)
+    db.commit()
     return WorkflowDefinitionRead.model_validate(wf)
 
 
@@ -340,8 +340,8 @@ def run_workflow_manually(
         idempotency_key=req.idempotency_key,
         concurrency_key=req.concurrency_key,
     )
-    db.commit()
     db.refresh(exe)
+    db.commit()
     return WorkflowManualRunResponse(
         execution=WorkflowExecutionRead.model_validate(exe),
         deduplicated=deduplicated,

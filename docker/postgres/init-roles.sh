@@ -7,13 +7,16 @@ set -eu
 psql -v ON_ERROR_STOP=1 \
   --username "$POSTGRES_USER" \
   --dbname "$POSTGRES_DB" \
-  -v app_runtime_password="'${APP_RUNTIME_PASSWORD}'" \
-  -v analytics_readonly_password="'${ANALYTICS_READONLY_PASSWORD}'" \
+  -v app_runtime_password="$APP_RUNTIME_PASSWORD" \
+  -v analytics_readonly_password="$ANALYTICS_READONLY_PASSWORD" \
   <<'EOSQL'
+SELECT set_config('app.init_app_pw', :'app_runtime_password', false);
+SELECT set_config('app.init_ana_pw', :'analytics_readonly_password', false);
+
 DO $$
 DECLARE
-    v_app_pw text := :app_runtime_password;
-    v_ana_pw text := :analytics_readonly_password;
+    v_app_pw text := current_setting('app.init_app_pw');
+    v_ana_pw text := current_setting('app.init_ana_pw');
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_runtime') THEN
         EXECUTE format(

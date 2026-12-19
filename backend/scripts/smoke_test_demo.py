@@ -86,96 +86,89 @@ def _request(
         return exc.code, body
 
 
-def _reference_workflow_dags(store_id: str) -> dict[str, tuple[dict[str, Any], bool]]:
-    """Return (dag_json, expected_valid) for the 4 Phase 3 reference workflows."""
+def _reference_workflow_specs() -> dict[str, tuple[list[dict[str, Any]], bool]]:
+    """Return (steps_spec_json, expected_valid) for the 4 Phase 3 reference workflows."""
     return {
         "ref_1_low_stock_replenishment": (
-            {
-                "schema_version": "1.0",
-                "nodes": [
-                    {
-                        "id": "list_inv",
-                        "type": "capability",
-                        "capability_key": "internal.wms.list_inventory",
-                        "input": {"store_id": store_id},
+            [
+                {
+                    "step_key": "scan_inventory",
+                    "step_type": "capability",
+                    "capability_key": "internal.wms.list_inventory",
+                    "depends_on": [],
+                    "input_mapping": {},
+                },
+                {
+                    "step_key": "create_restock_ticket",
+                    "step_type": "capability",
+                    "capability_key": "internal.task_desk.create_ticket",
+                    "depends_on": ["scan_inventory"],
+                    "input_mapping": {
+                        "title": "Smoke low stock ticket",
+                        "description": "Low stock detected on sales floor.",
+                        "priority": "high",
                     },
-                    {
-                        "id": "create_ticket",
-                        "type": "capability",
-                        "capability_key": "internal.task_desk.create_ticket",
-                        "input": {"store_id": store_id, "title": "Smoke low stock"},
-                    },
-                    {
-                        "id": "replenish",
-                        "type": "capability",
-                        "capability_key": "internal.wms.replenish_shelf",
-                        "input": {"store_id": store_id, "sku_code": "SKU-001", "quantity": 1},
-                    },
-                ],
-                "edges": [
-                    {"from": "list_inv", "to": "create_ticket"},
-                    {"from": "create_ticket", "to": "replenish"},
-                ],
-            },
+                },
+                {
+                    "step_key": "replenish_shelf",
+                    "step_type": "capability",
+                    "capability_key": "internal.wms.replenish_shelf",
+                    "depends_on": ["create_restock_ticket"],
+                    "input_mapping": {"sku_id": "$.input.sku_id", "quantity": 1},
+                },
+            ],
             True,
         ),
         "ref_2_expiry_unseeded_rejected": (
-            {
-                "schema_version": "1.0",
-                "nodes": [
-                    {
-                        "id": "expiring",
-                        "type": "capability",
-                        "capability_key": "internal.wms.list_expiring_batches",
-                        "input": {"store_id": store_id},
-                    }
-                ],
-                "edges": [],
-            },
+            [
+                {
+                    "step_key": "check_expiring",
+                    "step_type": "capability",
+                    "capability_key": "internal.wms.list_expiring_batches",
+                    "depends_on": [],
+                    "input_mapping": {"days_until_expiry": 3},
+                }
+            ],
             False,
         ),
         "ref_3_human_approval_po": (
-            {
-                "schema_version": "1.0",
-                "nodes": [
-                    {
-                        "id": "po",
-                        "type": "capability",
-                        "capability_key": "internal.erp.create_purchase_order",
-                        "input": {"store_id": store_id, "sku_code": "SKU-001", "quantity": 5},
-                    }
-                ],
-                "edges": [],
-            },
+            [
+                {
+                    "step_key": "create_po",
+                    "step_type": "capability",
+                    "capability_key": "internal.erp.create_purchase_order",
+                    "depends_on": [],
+                    "input_mapping": {
+                        "supplier_id": "$.input.supplier_id",
+                        "sku_id": "$.input.sku_id",
+                        "quantity": 5,
+                    },
+                }
+            ],
             True,
         ),
         "ref_4_conditional_branching": (
-            {
-                "schema_version": "1.0",
-                "nodes": [
-                    {
-                        "id": "inv",
-                        "type": "capability",
-                        "capability_key": "internal.wms.list_inventory",
-                        "input": {"store_id": store_id},
+            [
+                {
+                    "step_key": "inv",
+                    "step_type": "capability",
+                    "capability_key": "internal.wms.list_inventory",
+                    "depends_on": [],
+                    "input_mapping": {},
+                },
+                {
+                    "step_key": "branch_ticket",
+                    "step_type": "capability",
+                    "capability_key": "internal.task_desk.create_ticket",
+                    "depends_on": ["inv"],
+                    "condition_expr": "true",
+                    "input_mapping": {
+                        "title": "Smoke branch ticket",
+                        "description": "Conditional branch executed.",
+                        "priority": "medium",
                     },
-                    {
-                        "id": "check",
-                        "type": "condition",
-                        "expression": "true",
-                    },
-                    {
-                        "id": "ticket",
-                        "type": "capability",
-                        "capability_key": "internal.task_desk.create_ticket",
-                        "input": {"store_id": store_id, "title": "Branch ticket"},
-                    },
-                ],
-                "edges": [
-                    {"from": "inv", "to": "check"},
-                    {"from": "check", "to": "ticket"},
-                ],
-            },
+                },
+            ],
             True,
         ),
     }
@@ -247,10 +240,15 @@ def main() -> int:
         res.fail("1. Auth /me", f"status={st} body={me}")
 
     st, stores = _request(base, "GET", "/api/v1/stores", token=token)
+    store_items: list[Any] = []
+    if isinstance(stores, list):
+        store_items = stores
+    elif isinstance(stores, dict) and isinstance(stores.get("items"), list):
+        store_items = stores["items"]
     store_id: str | None = None
-    if st == 200 and isinstance(stores, list) and stores:
-        store_id = str(stores[0]["id"])
-        res.ok("1. Stores discovery", f"store={stores[0].get('code', store_id)}")
+    if st == 200 and store_items:
+        store_id = str(store_items[0]["id"])
+        res.ok("1. Stores discovery", f"store={store_items[0].get('code', store_id)}")
     else:
         res.fail("1. Stores discovery", f"status={st} body={stores}")
 
@@ -395,17 +393,15 @@ def main() -> int:
 
     # 9. Four reference workflows
     if args.include_writes and store_id:
-        for name, (dag, expected_valid) in _reference_workflow_dags(store_id).items():
+        for name, (steps_spec, expected_valid) in _reference_workflow_specs().items():
             st, created = _request(
                 base,
                 "POST",
                 "/api/v1/workflows",
                 token=token,
                 payload={
-                    "store_id": store_id,
-                    "name": f"Smoke {name}",
-                    "description": "Created by smoke_test_demo.py",
-                    "dag_json": dag,
+                    "workflow_key": f"smoke_{name}",
+                    "steps_spec_json": steps_spec,
                 },
             )
             if st not in (200, 201) or not isinstance(created, dict) or not created.get("id"):
@@ -415,9 +411,11 @@ def main() -> int:
             st_val, val_body = _request(
                 base, "POST", f"/api/v1/workflows/{wf_id}/validate", token=token
             )
-            is_valid = bool(val_body.get("is_valid")) if isinstance(val_body, dict) else False
+            is_valid = False
+            if isinstance(val_body, dict):
+                is_valid = bool(val_body.get("is_valid", val_body.get("valid", False)))
             if st_val == 200 and is_valid == expected_valid:
-                res.ok(f"9. Reference workflow {name}", f"is_valid={is_valid}")
+                res.ok(f"9. Reference workflow {name}", f"valid={is_valid}")
             else:
                 res.fail(
                     f"9. Reference workflow {name}",
