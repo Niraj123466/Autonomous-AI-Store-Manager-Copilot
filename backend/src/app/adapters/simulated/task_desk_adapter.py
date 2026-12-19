@@ -71,7 +71,19 @@ class SimulatedTaskServiceDeskAdapter:
                 for t in rows
                 if t.status in {"open", "in_progress"} and t.due_at < now
             ]
-        return [self._serialize_task(t) for t in rows]
+        emp_names = self._employee_names_by_id(
+            store_id,
+            [t.assigned_employee_id for t in rows if t.assigned_employee_id is not None],
+        )
+        return [
+            self._serialize_task(
+                t,
+                assigned_employee_name=emp_names.get(t.assigned_employee_id)
+                if t.assigned_employee_id is not None
+                else None,
+            )
+            for t in rows
+        ]
 
     def create_task(
         self,
@@ -249,7 +261,20 @@ class SimulatedTaskServiceDeskAdapter:
             stmt = stmt.where(ServiceTicket.status == status)
         if priority is not None:
             stmt = stmt.where(ServiceTicket.priority == priority)
-        return [self._serialize_ticket(t) for t in self._db.scalars(stmt).all()]
+        rows = list(self._db.scalars(stmt).all())
+        emp_names = self._employee_names_by_id(
+            store_id,
+            [t.assigned_employee_id for t in rows if t.assigned_employee_id is not None],
+        )
+        return [
+            self._serialize_ticket(
+                t,
+                assigned_employee_name=emp_names.get(t.assigned_employee_id)
+                if t.assigned_employee_id is not None
+                else None,
+            )
+            for t in rows
+        ]
 
     def create_ticket(
         self,
@@ -538,8 +563,26 @@ class SimulatedTaskServiceDeskAdapter:
             details=details,
         )
 
+    def _employee_names_by_id(
+        self, store_id: uuid.UUID, employee_ids: list[uuid.UUID]
+    ) -> dict[uuid.UUID, str]:
+        if not employee_ids:
+            return {}
+        unique_ids = list(dict.fromkeys(employee_ids))
+        rows = self._db.execute(
+            select(Employee.id, Employee.full_name).where(
+                Employee.store_id == store_id,
+                Employee.id.in_(unique_ids),
+            )
+        ).all()
+        return {row[0]: str(row[1]) for row in rows}
+
     @staticmethod
-    def _serialize_task(t: OperationalTask) -> dict[str, Any]:
+    def _serialize_task(
+        t: OperationalTask,
+        *,
+        assigned_employee_name: str | None = None,
+    ) -> dict[str, Any]:
         return {
             "id": t.id,
             "store_id": t.store_id,
@@ -547,6 +590,7 @@ class SimulatedTaskServiceDeskAdapter:
             "title": t.title,
             "description": t.description,
             "assigned_employee_id": t.assigned_employee_id,
+            "assigned_employee_name": assigned_employee_name,
             "priority": t.priority,
             "status": t.status,
             "due_at": t.due_at,
@@ -570,7 +614,11 @@ class SimulatedTaskServiceDeskAdapter:
         }
 
     @staticmethod
-    def _serialize_ticket(t: ServiceTicket) -> dict[str, Any]:
+    def _serialize_ticket(
+        t: ServiceTicket,
+        *,
+        assigned_employee_name: str | None = None,
+    ) -> dict[str, Any]:
         return {
             "id": t.id,
             "store_id": t.store_id,
@@ -581,6 +629,7 @@ class SimulatedTaskServiceDeskAdapter:
             "status": t.status,
             "assigned_queue": t.assigned_queue,
             "assigned_employee_id": t.assigned_employee_id,
+            "assigned_employee_name": assigned_employee_name,
             "sla_due_at": t.sla_due_at,
             "created_at": t.created_at,
             "updated_at": t.updated_at,

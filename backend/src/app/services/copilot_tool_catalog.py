@@ -469,6 +469,13 @@ class CopilotToolCatalog:
             rows = SimulatedERPAdapter(db).list_requisitions(store_id=store_id)
             return {"rows": rows}
 
+        if tool_name == "sim.hr.list_employees":
+            active_only = bool(arguments.get("active_only", True))
+            rows = SimulatedHRAdapter(db).list_employees(
+                store_id=store_id, active_only=active_only
+            )
+            return {"rows": rows, "active_only": active_only}
+
         if tool_name == "sim.hr.get_coverage_report":
             shift_date = (
                 date.fromisoformat(arguments["shift_date"])
@@ -699,6 +706,16 @@ class CopilotToolCatalog:
                 name="sim.erp.list_requisitions",
                 description="List purchase requisitions.",
                 parameters_schema={"type": "object", "properties": {}},
+                classification="read_only",
+                source="simulated_adapter",
+            ),
+            GovernedToolEntry(
+                name="sim.hr.list_employees",
+                description="List store employees with full name, employee code, and job role.",
+                parameters_schema={
+                    "type": "object",
+                    "properties": {"active_only": {"type": "boolean"}},
+                },
                 classification="read_only",
                 source="simulated_adapter",
             ),

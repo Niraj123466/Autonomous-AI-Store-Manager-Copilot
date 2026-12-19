@@ -15,6 +15,7 @@ from app.adapters.exceptions import (
 )
 from app.core.config import Settings, get_settings
 from app.core.deps import AuthenticatedContext
+from app.db import security_context
 from app.models.action_proposal import ActionProposal
 from app.models.autonomous_execution import AutonomousExecutionJob
 from app.models.erp import PurchaseRequisition
@@ -190,6 +191,18 @@ class HApprovalService:
             raise CopilotForbiddenError("Cross-store approval access is forbidden.")
         return approval
 
+    @staticmethod
+    def _restore_security_context(db: Session, ctx: AuthenticatedContext) -> None:
+        """Re-establish transaction-scoped RLS context after commit/rollback."""
+        security_context.set_security_context(
+            db,
+            organization_id=ctx.organization_id,
+            store_id=None if ctx.role == "Administrator" else ctx.store_id,
+            actor_role=ctx.role,
+            scope_mode="org_wide" if ctx.role == "Administrator" else "store",
+            actor_user_id=ctx.user_id,
+        )
+
     def _invalidate_approval(
         self,
         db: Session,
@@ -356,6 +369,7 @@ class HApprovalService:
                 )
                 # Commit formal approval decision before starting execution
                 db.commit()
+                self._restore_security_context(db, ctx)
                 db.refresh(approval)
         elif approval.approval_status != "approved":
             raise HApprovalConflictError(
@@ -366,14 +380,14 @@ class HApprovalService:
         # or WorkflowExecutionStep from awaiting_approval -> queued for worker claiming.
         if approval.workflow_execution_step_id is not None:
             self._sync_linked_workflow_step_status(db, approval.id, "queued")
-            db.commit()
             db.refresh(approval)
+            db.commit()
             return approval, approval.execution_status == "completed"
 
         if approval.source_channel == "autonomous_execution":
             self._sync_linked_execution_job_status(db, approval.id, "queued")
-            db.commit()
             db.refresh(approval)
+            db.commit()
             return approval, approval.execution_status == "completed"
 
         # Phase B: Claim execution (supports recovery from not_started / failed / reconciliation)
@@ -390,6 +404,7 @@ class HApprovalService:
         self._sync_linked_proposal_status(db, approval.id, "executing")
         # Commit 'executing' before external/domain execution (no open DB tx on remote)
         db.commit()
+        self._restore_security_context(db, ctx)
 
         # Phase C: Execute and verify outcome in fresh transaction
         try:
@@ -426,8 +441,8 @@ class HApprovalService:
                 target_id=str(exec_claimed.id),
                 details={"activity_code": exec_claimed.activity_code},
             )
-            db.commit()
             db.refresh(exec_claimed)
+            db.commit()
             return exec_claimed, True
         except (CopilotForbiddenError, CopilotValidationError) as exc:
             new_exec_status = "blocked" if isinstance(exc, CopilotForbiddenError) else "failed"
@@ -437,11 +452,12 @@ class HApprovalService:
             self._sync_linked_proposal_status(
                 db, exec_claimed.id, new_exec_status, evidence={"error": exc.message}
             )
-            db.commit()
             db.refresh(exec_claimed)
+            db.commit()
             return exec_claimed, False
         except Exception as exc:
             db.rollback()
+            self._restore_security_context(db, ctx)
             refreshed = self._repo.get_by_id(
                 db, approval_id, organization_id=ctx.organization_id
             )
@@ -456,8 +472,8 @@ class HApprovalService:
                     "reconciliation_required",
                     evidence={"error": f"{type(exc).__name__}: {str(exc)[:200]}"},
                 )
-                db.commit()
                 db.refresh(refreshed)
+                db.commit()
                 return refreshed, False
             raise
 
@@ -506,8 +522,8 @@ class HApprovalService:
             target_id=str(approval.id),
             details={"reason": reason},
         )
-        db.commit()
         db.refresh(approval)
+        db.commit()
         return approval
 
     @staticmethod

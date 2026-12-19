@@ -20,8 +20,11 @@ from app.adapters.llm.base import LLMMessage, LLMProvider
 from app.adapters.llm.gemini import GeminiLLMProvider
 from app.core.config import Settings, get_settings
 from app.core.deps import AuthenticatedContext
+from app.db import security_context
 from app.models.action_proposal import ActionProposal
 from app.models.conversation import Conversation, ConversationMessage
+from app.models.erp import PurchaseOrder, PurchaseRequisition
+from app.models.h_approval_request import HApprovalRequest
 from app.models.policy_record import PolicyRecord
 from app.repositories.action_proposal_repository import ActionProposalRepository
 from app.repositories.conversation_repository import ConversationRepository
@@ -86,6 +89,18 @@ class CopilotService:
             api_key=self._settings.gemini_api_key,
             model=self._settings.gemini_model,
             timeout_seconds=self._settings.llm_timeout_seconds,
+        )
+
+    @staticmethod
+    def _restore_security_context(db: Session, ctx: AuthenticatedContext) -> None:
+        """Re-establish transaction-scoped RLS context after commit/rollback."""
+        security_context.set_security_context(
+            db,
+            organization_id=ctx.organization_id,
+            store_id=None if ctx.role == "Administrator" else ctx.store_id,
+            actor_role=ctx.role,
+            scope_mode="org_wide" if ctx.role == "Administrator" else "store",
+            actor_user_id=ctx.user_id,
         )
 
     def resolve_proposal_ttl_minutes(
@@ -323,6 +338,13 @@ class CopilotService:
         prior_msgs = self._conv_repo.list_messages(
             db, conversation_id=conv.id, organization_id=ctx.organization_id, limit=20
         )
+        action_status_context = self.build_action_status_context(
+            db,
+            ctx=ctx,
+            conversation_id=conv.id,
+            store_id=conv.store_id,
+            prior_msgs=prior_msgs,
+        )
         history = [
             LLMMessage(
                 role="assistant" if m.role == "assistant" else "user",
@@ -348,6 +370,7 @@ class CopilotService:
             role=ctx.role,
             language=conv.language,
             memory_context=memory_context,
+            action_status_context=action_status_context,
         )
 
         try:
@@ -504,6 +527,194 @@ class CopilotService:
             else None,
         )
 
+    @staticmethod
+    def _safe_uuid(value: Any) -> uuid.UUID | None:
+        if isinstance(value, uuid.UUID):
+            return value
+        if isinstance(value, str):
+            try:
+                return uuid.UUID(value)
+            except ValueError:
+                return None
+        return None
+
+    @staticmethod
+    def _resolve_lifecycle_state(
+        *,
+        proposal_status: str,
+        approval_status: str | None,
+        approval_exec_status: str | None,
+        po_status: str | None,
+    ) -> tuple[str, str]:
+        """Map live DB records to an explicit lifecycle label and inventory note."""
+        if po_status == "received":
+            return (
+                "goods_received_inventory_updated",
+                "Goods have been received; backroom inventory has been updated.",
+            )
+        if po_status in ("in_transit", "overdue"):
+            return (
+                "purchase_order_awaiting_delivery",
+                "Purchase order is awaiting delivery; available stock does NOT increase "
+                "until goods are received.",
+            )
+        if po_status == "ordered":
+            return (
+                "purchase_order_placed",
+                "Purchase order has been placed and is NOT yet received; available stock "
+                "does NOT increase until goods are received.",
+            )
+        if po_status == "cancelled":
+            return (
+                "purchase_order_cancelled",
+                "Purchase order was cancelled; no inventory was added.",
+            )
+        if approval_status == "approved" and approval_exec_status == "completed":
+            return (
+                "manager_approval_completed",
+                "Manager approval completed; verify live ERP/WMS records for current stock.",
+            )
+        if approval_status == "pending" or proposal_status == "awaiting_h_approval":
+            return (
+                "manager_approval_pending",
+                "Waiting for manager approval; no order placed and no inventory added yet.",
+            )
+        if approval_status in ("rejected", "expired", "invalidated", "cancelled"):
+            return (
+                f"approval_{approval_status}",
+                "Approval did not proceed; no purchase order placed and no inventory added.",
+            )
+        if proposal_status == "pending_confirmation":
+            return (
+                "proposal_created",
+                "Proposal is waiting for confirmation; no order placed and no inventory added.",
+            )
+        return (
+            proposal_status,
+            "Verify current live ERP and inventory records before assuming any stock change.",
+        )
+
+    def build_action_status_context(
+        self,
+        db: Session,
+        *,
+        ctx: AuthenticatedContext,
+        conversation_id: uuid.UUID,
+        store_id: uuid.UUID | None,
+        prior_msgs: list[ConversationMessage],
+    ) -> list[dict[str, Any]]:
+        """Build authoritative live status summaries for proposals referenced in this thread."""
+        proposal_ids = [
+            m.action_proposal_id for m in prior_msgs if m.action_proposal_id is not None
+        ]
+        if not proposal_ids:
+            return []
+
+        unique_ids = list(dict.fromkeys(proposal_ids))
+        results: list[dict[str, Any]] = []
+
+        for pid in unique_ids:
+            proposal = db.scalar(
+                select(ActionProposal).where(
+                    ActionProposal.id == pid,
+                    ActionProposal.conversation_id == conversation_id,
+                    ActionProposal.organization_id == ctx.organization_id,
+                )
+            )
+            if proposal is None:
+                continue
+            if store_id is not None and proposal.store_id != store_id:
+                continue
+
+            approval_obj: HApprovalRequest | None = None
+            if proposal.h_approval_request_id is not None:
+                approval_obj = db.scalar(
+                    select(HApprovalRequest).where(
+                        HApprovalRequest.id == proposal.h_approval_request_id,
+                        HApprovalRequest.organization_id == ctx.organization_id,
+                    )
+                )
+                if (
+                    approval_obj is not None
+                    and store_id is not None
+                    and approval_obj.store_id != store_id
+                ):
+                    approval_obj = None
+
+            evidence: dict[str, Any] = {}
+            if isinstance(proposal.verification_evidence_json, dict):
+                evidence.update(proposal.verification_evidence_json)
+            if approval_obj is not None and isinstance(approval_obj.decision_evidence_json, dict):
+                evidence.update(approval_obj.decision_evidence_json)
+
+            po_obj: PurchaseOrder | None = None
+            po_id = self._safe_uuid(evidence.get("po_id"))
+            po_number = evidence.get("po_number")
+            if store_id is not None:
+                if po_id is not None:
+                    po_obj = db.scalar(
+                        select(PurchaseOrder).where(
+                            PurchaseOrder.id == po_id,
+                            PurchaseOrder.store_id == store_id,
+                        )
+                    )
+                elif isinstance(po_number, str) and po_number.strip():
+                    po_obj = db.scalar(
+                        select(PurchaseOrder).where(
+                            PurchaseOrder.po_number == po_number.strip(),
+                            PurchaseOrder.store_id == store_id,
+                        )
+                    )
+
+            req_obj: PurchaseRequisition | None = None
+            req_id = self._safe_uuid(evidence.get("requisition_id"))
+            if po_obj is None and store_id is not None and req_id is not None:
+                req_obj = db.scalar(
+                    select(PurchaseRequisition).where(
+                        PurchaseRequisition.id == req_id,
+                        PurchaseRequisition.store_id == store_id,
+                    )
+                )
+
+            lifecycle_state, inventory_note = self._resolve_lifecycle_state(
+                proposal_status=proposal.status,
+                approval_status=approval_obj.approval_status if approval_obj else None,
+                approval_exec_status=approval_obj.execution_status if approval_obj else None,
+                po_status=po_obj.status if po_obj else None,
+            )
+
+            args = proposal.validated_arguments_json or {}
+            entry: dict[str, Any] = {
+                "proposal_id": str(proposal.id),
+                "action_status": proposal.status,
+                "lifecycle_state": lifecycle_state,
+                "sku_code": args.get("sku_code"),
+                "requested_quantity": args.get("requested_quantity"),
+                "supplier_code": args.get("supplier_code"),
+                "impact_summary": proposal.impact_summary,
+                "inventory_note": inventory_note,
+            }
+            if approval_obj is not None:
+                entry["approval_status"] = approval_obj.approval_status
+                entry["approval_execution_status"] = approval_obj.execution_status
+            if po_obj is not None:
+                entry["purchase_order_number"] = po_obj.po_number
+                entry["purchase_order_status"] = po_obj.status
+                entry["ordered_quantity"] = po_obj.ordered_quantity
+                entry["expected_delivery_at"] = po_obj.expected_delivery_at.isoformat()
+                if po_obj.received_at is not None:
+                    entry["received_at"] = po_obj.received_at.isoformat()
+            elif isinstance(po_number, str) and po_number.strip():
+                entry["purchase_order_number"] = po_number.strip()
+            if req_obj is not None:
+                entry["requisition_ref"] = req_obj.requisition_ref
+                entry["requisition_status"] = req_obj.status
+                entry["requested_quantity"] = req_obj.requested_quantity
+
+            results.append(entry)
+
+        return results
+
     def _build_idempotent_turn_response(
         self,
         db: Session,
@@ -632,8 +843,8 @@ class CopilotService:
             except (CopilotForbiddenError, CopilotValidationError) as exc:
                 claimed.status = "blocked" if isinstance(exc, CopilotForbiddenError) else "failed"
                 claimed.decision_reason = exc.message
-                db.commit()
                 db.refresh(claimed)
+                db.commit()
                 return claimed
             assert claimed.store_id is not None
             approval = self._h_approval_service.create_approval_request(
@@ -662,8 +873,8 @@ class CopilotService:
                 target_id=str(claimed.id),
                 details={"requires_h_approval": True, "h_approval_request_id": str(approval.id)},
             )
-            db.commit()
             db.refresh(claimed)
+            db.commit()
             return claimed
 
         # Non-H action: atomic claim -> execute -> verify
@@ -679,6 +890,7 @@ class CopilotService:
             return proposal
 
         db.commit()  # Persist 'executing' before execution
+        self._restore_security_context(db, ctx)
         try:
             evidence = self._executor.execute_non_h_action(
                 db, proposal=claimed, actor_user_id=ctx.user_id, actor_role=ctx.role
@@ -700,18 +912,19 @@ class CopilotService:
                 target_id=str(claimed.id),
                 details={"requires_h_approval": False, "verified": True},
             )
-            db.commit()
             db.refresh(claimed)
+            db.commit()
             return claimed
         except (CopilotForbiddenError, CopilotValidationError) as exc:
             claimed.status = "blocked" if isinstance(exc, CopilotForbiddenError) else "failed"
             claimed.decision_reason = exc.message
-            db.commit()
             db.refresh(claimed)
+            db.commit()
             return claimed
         except Exception:
             logger.exception("Copilot proposal execution failed for proposal_id=%s", proposal_id)
             db.rollback()
+            self._restore_security_context(db, ctx)
             refreshed = self._proposal_repo.get_by_id(
                 db, proposal_id, organization_id=ctx.organization_id
             )
@@ -721,8 +934,8 @@ class CopilotService:
                     "This action could not be confirmed automatically and needs "
                     "a manual check before trying again."
                 )
-                db.commit()
                 db.refresh(refreshed)
+                db.commit()
                 return refreshed
             raise
 
@@ -755,8 +968,8 @@ class CopilotService:
             target_id=str(proposal.id),
             details={"reason": reason},
         )
-        db.commit()
         db.refresh(proposal)
+        db.commit()
         return proposal
 
     def reconcile_proposal(

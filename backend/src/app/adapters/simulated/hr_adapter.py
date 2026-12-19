@@ -32,6 +32,28 @@ class SimulatedHRAdapter:
     def __init__(self, db: Session) -> None:
         self._db = db
 
+    def list_employees(
+        self, *, store_id: uuid.UUID, active_only: bool = True
+    ) -> list[dict[str, Any]]:
+        """List non-sensitive store employee directory records."""
+        stmt = (
+            select(Employee)
+            .where(Employee.store_id == store_id)
+            .order_by(Employee.full_name.asc(), Employee.employee_code.asc())
+        )
+        if active_only:
+            stmt = stmt.where(Employee.is_active.is_(True))
+        return [
+            {
+                "id": emp.id,
+                "employee_code": emp.employee_code,
+                "full_name": emp.full_name,
+                "job_role": emp.job_role,
+                "is_active": emp.is_active,
+            }
+            for emp in self._db.scalars(stmt).all()
+        ]
+
     def list_shifts(
         self, *, store_id: uuid.UUID, shift_date: date | None = None
     ) -> list[dict[str, Any]]:
