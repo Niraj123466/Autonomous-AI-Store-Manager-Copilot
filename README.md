@@ -18,6 +18,7 @@ Local demo & supervisor platform for an AI-assisted retail store operations mana
 | **009 — Manager & Store Memory** | Implemented | Owner-only personal preferences + store-scoped operational memory APIs (`/api/v1/memory/*`) & Copilot retrieval |
 | **Phase 1 — DB Security, RLS & Analytics Isolation** | Implemented | `security_ctx` auth bootstrap & transaction-scoped context, PostgreSQL `FORCE ROW LEVEL SECURITY`, `analytics_readonly` single-use ticket isolation, `activity_definitions`/`activity_versions`, worker `lifecycle_stage` preservation (`0009`–`0014`) |
 | **Phase 2 — Universal Capability Registry & Policy Engine** | Implemented | 19-dimension `UniversalCapabilityContract`, 5-state lifecycle & schema drift, deterministic `PolicyEngine` + `FinancialResolver`, governed `CapabilityExecutionService`, cryptographic `HApprovalRequest` binding (`0015`–`0016`) |
+| **Phase 3 — Workflow Engine & Activity Builder (C.1–C.6)** | Implemented | Declarative JSON DAG engine (`WorkflowValidator`, restricted AST expression evaluator, `WorkflowDAGAdvancer`, `WorkflowStepRunner`), PostgreSQL `SKIP LOCKED` step queue & scheduler (`0017`–`0018`), `WorkflowEventDispatcher` wired to `MonitoringService`/`EventReplayService`, REST APIs (`/api/v1/workflows*`, `/api/v1/activities/nl-draft`), React Visual + Natural-Language Activity Builder & Trigger Management UI (`/activity-builder`) |
 
 ---
 
@@ -35,8 +36,12 @@ flowchart LR
   Copilot --> Exec["CopilotToolExecutor & HApprovalService"]
   API --> Mon["MonitoringService (MON-01, 05, 07, 09, 10)"]
   API --> Auto["AutonomousExecutionService & Worker CLI"]
+  API --> WF["Workflow Engine (Validator, DAG, Triggers, NL Builder)"]
   API --> AnaSvc["AnalyticsService (Curated Views)"]
-  Exec --> Sim["Simulated Adapters (POS, ERP, WMS, HR, Task Desk)"]
+  Mon -->|"monitoring.finding.created"| WF
+  WF --> CES["CapabilityExecutionService & PolicyEngine"]
+  CES --> Sim["Simulated Adapters (POS, ERP, WMS, HR, Task Desk)"]
+  Exec --> Sim
   Mon --> Sim
   Auto --> Sim
   Auth -->|"security_ctx.* + set_context()"| DB[("PostgreSQL 16 (app_runtime + FORCE RLS)")]
@@ -108,7 +113,7 @@ Edit `backend/.env` and configure local values (never commit `.env` or real cred
 
 ### Alembic Migrations
 
-Apply all Alembic migrations (`0001` through `0016`) using `MIGRATION_DATABASE_URL`:
+Apply all Alembic migrations (`0001` through `0018`) using `MIGRATION_DATABASE_URL`:
 
 ```bash
 cd backend
@@ -129,6 +134,8 @@ cd backend
 ---
 
 ## 2. Starting the Application
+
+### Option A — Local Processes (Development)
 
 Run each component in its own terminal:
 
@@ -156,6 +163,27 @@ npm run dev -- --host 127.0.0.1 --port 5173
 
 Vite proxies `/api`, `/health`, and `/ready` to `http://localhost:8000` by default (`frontend/vite.config.ts`). Override `VITE_API_BASE_URL` if hosting the API elsewhere.
 
+### Option B — Docker Compose
+
+The repository includes `docker-compose.yml`, `backend/Dockerfile`, `frontend/Dockerfile`, `frontend/nginx.conf`, and `docker/postgres/init-roles.sh` for running PostgreSQL 16 (persistent volume `postgres_data`), one-shot Alembic migration (`migrate`), FastAPI (`backend`), the autonomous worker (`worker`), and the Nginx-served React SPA (`frontend`):
+
+```bash
+cp .env.example .env
+# Edit .env with local passwords, JWT_SECRET_KEY, and optional GEMINI_API_KEY
+docker compose up --build -d
+
+# One-time Admin bootstrap & optional local demo seed (development/demo/test only)
+docker compose run --rm backend python -m app.cli bootstrap-admin
+docker compose run --rm backend python -m app.cli seed-demo
+
+# Check status and logs
+docker compose ps
+docker compose logs -f backend worker
+```
+
+> [!NOTE]
+> `docker compose` automatically runs `alembic upgrade head` via the `migrate` service before `backend` and `worker` start. Stop with `docker compose down` (add `-v` only if you explicitly want to delete the `postgres_data` volume).
+
 ---
 
 ## 3. Health Checks & Demo Accounts
@@ -178,11 +206,44 @@ Press `Ctrl+C` in each terminal (Frontend, Worker, Backend). All operational sta
 
 ---
 
-## 5. Quality & Test Commands
+## 5. Workflow Engine, Activity Builder & Demo Sequence
+
+### Workflow Engine & Activity Builder (`/activity-builder`)
+- **Declarative JSON DAG**: No arbitrary Python, JavaScript, or SQL execution; conditions are validated and evaluated with a restricted AST allowlist (`workflow_expression.py`).
+- **Natural-Language Builder** (`POST /api/v1/activities/nl-draft`): Uses the configured `LLMProvider` (`GeminiLLMProvider` / structured Pydantic output) grounded in `CapabilityRegistryService.list_for_planner()`. Generated workflows are always saved as **drafts** and never auto-published or auto-executed.
+- **Visual Activity Builder & Trigger Management**: Add/connect/edit `capability` and `condition` nodes, save drafts, run deterministic validation, publish immutable versions, create `manual`/`schedule`/`business_event` triggers, and view recent executions.
+- **Worker-Queued Execution & H-Approval Resumption**: `AutonomousWorkerService.run_loop()` runs legacy `AUT-*` jobs, `WorkflowSchedulerService.run_tick()`, and `run_workflow_step_once()`. Manager approval via `HApprovalService` re-queues the step rather than executing inline from the API.
+
+### Live Demo Sequence (11 Steps)
+1. **Manager login** at `http://127.0.0.1:5173/login` (`manager@demo.example.com`).
+2. **Copilot natural-language questions** on `/copilot` (e.g., sales summary, low-stock checks).
+3. **Monitoring activities** on `/monitoring` (`MON-01`, `MON-05`, `MON-07`, `MON-09`, `MON-10`).
+4. **Autonomous activities** on `/tasks` (`AUT-11`, `AUT-12`, `AUT-13`, `AUT-22`, `AUT-30`).
+5. **Human approval & execution** on `/approvals` (`AUT-12` / `AUT-13` / workflow `create_purchase_order`).
+6. **Natural-language workflow generation** on `/activity-builder` (e.g., low-stock check & ticket workflow).
+7. **Visual Activity Builder**: add/connect/configure `capability` and `condition` nodes.
+8. **Validation & publishing**: Save Draft → Validate (`WorkflowValidator`) → explicit Publish.
+9. **Trigger management**: create `schedule` (cron + `simulated`/`wall_utc` clock) or `business_event` triggers and toggle enable/disable.
+10. **Workflow execution history**: inspect runs and step statuses in the Trigger Management panel or via `GET /api/v1/workflows/executions`.
+11. **Four reference workflows**:
+    - *Low-Stock Replenishment* (`internal.wms.list_inventory` → `internal.task_desk.create_ticket` → `internal.wms.replenish_shelf`) — **Executable end-to-end**.
+    - *Expiry Monitoring & Escalation* (`internal.wms.list_expiring_batches`) — **Safely rejected at validation/publish** (capability not yet seeded).
+    - *Human Approval* (`internal.erp.create_purchase_order`) — **Executable end-to-end** (pauses at `awaiting_approval`, resumes via worker after manager approval).
+    - *Conditional Branching* (`internal.wms.list_inventory` → conditional branches → `any_completed` join) — **Executable end-to-end** with condition/implemented capability steps.
+
+### Known Limitations
+- **Implemented Internal Capability Handlers**: `internal.wms.list_inventory`, `internal.wms.replenish_shelf`, `internal.task_desk.create_ticket`, `internal.pos.get_daily_summary`, and `internal.erp.create_purchase_order` have active handlers in `CapabilityExecutionService._execute_internal`.
+- **Seeded Without Internal Handlers (fail safely)**: `internal.erp.list_purchase_orders`, `internal.hr.get_coverage_report`, `internal.monitoring.rank_unresolved_issues`, `internal.wms.transfer_stock`, `internal.task_desk.escalate_task`, and `platform.h_approval.request`.
+- **Unseeded Reference Example Keys (rejected at validation)**: `internal.wms.list_expiring_batches`, `internal.notifications.send`, and `internal.erp.create_purchase_requisition`.
+- **Trigger UI Edit Form**: The UI supports creating, enabling, and disabling triggers; editing an existing trigger's cron/filter currently uses `PATCH /api/v1/workflows/triggers/{id}`.
+
+---
+
+## 6. Quality & Test Commands
 
 ### PostgreSQL Test Database Requirements
 
-Backend integration tests require a local PostgreSQL test database whose name contains `test` (e.g., `store_manager_test` on `localhost:5432`) migrated to head (`0016_h_approval_invalidated`):
+Backend integration tests require a local PostgreSQL test database whose name contains `test` (e.g., `store_manager_test` on `localhost:5432`) migrated to head (`0018_workflow_scheduler_ctx`):
 - `TEST_DATABASE_URL`: PostgreSQL owner/migration URL for the test DB (never set `APP_ENV=production`).
 - `TEST_RUNTIME_DATABASE_URL`: Non-superuser `app_runtime` (`NOBYPASSRLS`) URL for the test DB (used by `runtime_db_session` RLS tests).
 - `TEST_ANALYTICS_DATABASE_URL`: Non-superuser `analytics_readonly` (`NOBYPASSRLS`, `NOINHERIT`, zero `app_runtime` membership) URL for the test DB (used by `analytics_db_session` isolation tests).
@@ -216,4 +277,18 @@ npm test
 npx tsc --noEmit
 npm run build
 ```
+
+### Repeatable Demo Smoke Tests
+
+Against a running backend (`http://127.0.0.1:8000`):
+
+```bash
+cd backend
+.venv/bin/python scripts/smoke_test_demo.py \
+  --base-url http://127.0.0.1:8000 \
+  --email manager@demo.example.com \
+  --password "$DEMO_MANAGER_PASSWORD"
+```
+
+Add `--include-writes` to also create and validate draft records for the four reference workflows, and `--include-llm` to exercise live Gemini Copilot and NL Activity Builder endpoints.
 

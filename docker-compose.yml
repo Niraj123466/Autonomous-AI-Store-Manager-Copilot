@@ -1,0 +1,124 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-store_manager}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_local_dev}
+      APP_RUNTIME_PASSWORD: ${APP_RUNTIME_PASSWORD:-app_runtime_local_dev}
+      ANALYTICS_READONLY_PASSWORD: ${ANALYTICS_READONLY_PASSWORD:-analytics_readonly_local_dev}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init-roles.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-store_manager}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  migrate:
+    build:
+      context: ./backend
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      MIGRATION_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres_local_dev}@postgres:5432/${POSTGRES_DB:-store_manager}
+      DATABASE_URL: postgresql+psycopg://app_runtime:${APP_RUNTIME_PASSWORD:-app_runtime_local_dev}@postgres:5432/${POSTGRES_DB:-store_manager}
+      ANALYTICS_DATABASE_URL: postgresql+psycopg://analytics_readonly:${ANALYTICS_READONLY_PASSWORD:-analytics_readonly_local_dev}@postgres:5432/${POSTGRES_DB:-store_manager}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-insecure-change-me-32-bytes-minimum}
+    command: ["alembic", "upgrade", "head"]
+
+  backend:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      MIGRATION_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres_local_dev}@postgres:5432/${POSTGRES_DB:-store_manager}
+      DATABASE_URL: postgresql+psycopg://app_runtime:${APP_RUNTIME_PASSWORD:-app_runtime_local_dev}@postgres:5432/${POSTGRES_DB:-store_manager}
+      ANALYTICS_DATABASE_URL: postgresql+psycopg://analytics_readonly:${ANALYTICS_READONLY_PASSWORD:-analytics_readonly_local_dev}@postgres:5432/${POSTGRES_DB:-store_manager}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-insecure-change-me-32-bytes-minimum}
+      ACCESS_TOKEN_TTL_MINUTES: ${ACCESS_TOKEN_TTL_MINUTES:-15}
+      REFRESH_TOKEN_TTL_DAYS: ${REFRESH_TOKEN_TTL_DAYS:-7}
+      BOOTSTRAP_ORG_CODE: ${BOOTSTRAP_ORG_CODE:-org-primary}
+      BOOTSTRAP_ORG_NAME: ${BOOTSTRAP_ORG_NAME:-Primary Retail Organization}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-admin@example.com}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+      DEMO_MANAGER_PASSWORD: ${DEMO_MANAGER_PASSWORD:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      LLM_TIMEOUT_SECONDS: ${LLM_TIMEOUT_SECONDS:-30.0}
+      MCP_CREDENTIALS_ENCRYPTION_KEY: ${MCP_CREDENTIALS_ENCRYPTION_KEY:-}
+      MCP_CREDENTIALS_PREVIOUS_KEYS: ${MCP_CREDENTIALS_PREVIOUS_KEYS:-}
+      MCP_SYNC_ON_STARTUP: ${MCP_SYNC_ON_STARTUP:-false}
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
+      MCP_ALLOWED_CIDRS: ${MCP_ALLOWED_CIDRS:-}
+      MCP_ALLOW_PRIVATE_NETWORKS: ${MCP_ALLOW_PRIVATE_NETWORKS:-false}
+      MONITORING_SCHEDULE_TOKEN: ${MONITORING_SCHEDULE_TOKEN:-}
+      EXECUTION_SCHEDULE_TOKEN: ${EXECUTION_SCHEDULE_TOKEN:-}
+      EXECUTION_WORKER_LEASE_SECONDS: ${EXECUTION_WORKER_LEASE_SECONDS:-120}
+      EXECUTION_WORKER_MAX_RETRIES: ${EXECUTION_WORKER_MAX_RETRIES:-3}
+      EXECUTION_WORKER_BACKOFF_BASE_SECONDS: ${EXECUTION_WORKER_BACKOFF_BASE_SECONDS:-15}
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3).read()"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+
+  worker:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      MIGRATION_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres_local_dev}@postgres:5432/${POSTGRES_DB:-store_manager}
+      DATABASE_URL: postgresql+psycopg://app_runtime:${APP_RUNTIME_PASSWORD:-app_runtime_local_dev}@postgres:5432/${POSTGRES_DB:-store_manager}
+      ANALYTICS_DATABASE_URL: postgresql+psycopg://analytics_readonly:${ANALYTICS_READONLY_PASSWORD:-analytics_readonly_local_dev}@postgres:5432/${POSTGRES_DB:-store_manager}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-insecure-change-me-32-bytes-minimum}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      EXECUTION_WORKER_LEASE_SECONDS: ${EXECUTION_WORKER_LEASE_SECONDS:-120}
+      EXECUTION_WORKER_MAX_RETRIES: ${EXECUTION_WORKER_MAX_RETRIES:-3}
+      EXECUTION_WORKER_BACKOFF_BASE_SECONDS: ${EXECUTION_WORKER_BACKOFF_BASE_SECONDS:-15}
+    command: ["python", "-m", "app.cli", "run-execution-worker", "--poll-interval", "2.0"]
+    healthcheck:
+      disable: true
+
+  frontend:
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-5173}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:80/"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 5
+
+volumes:
+  postgres_data:
+

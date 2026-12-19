@@ -18,6 +18,7 @@ venv/
 
 # Node.js / Frontend
 node_modules/
+*.tsbuildinfo
 *.log
 
 # OS & Editors

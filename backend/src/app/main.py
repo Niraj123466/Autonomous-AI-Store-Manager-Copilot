@@ -20,6 +20,7 @@ from app.services.mcp_config_sync_service import MCPConfigSyncService
 @asynccontextmanager
 async def _lifespan(_application: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
+    settings.validate_startup()
     if settings.mcp_sync_on_startup and settings.mcp_servers_config_path:
         db = SessionLocal()
         try:

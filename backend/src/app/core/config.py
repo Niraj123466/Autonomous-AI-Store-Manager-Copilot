@@ -92,6 +92,24 @@ class Settings(BaseSettings):
             )
         return self.analytics_database_url
 
+    def validate_startup(self) -> None:
+        """Validate critical security/configuration invariants before serving traffic."""
+        if self.app_env == "production":
+            if (
+                self.jwt_secret_key == "dev-only-insecure-change-me-32-bytes-minimum"
+                or len(self.jwt_secret_key.strip()) < 32
+            ):
+                raise ValueError(
+                    "JWT_SECRET_KEY must be set to a unique random secret of at least "
+                    "32 characters when APP_ENV=production."
+                )
+            if not self.analytics_database_url:
+                raise ValueError(
+                    "ANALYTICS_DATABASE_URL must be configured when APP_ENV=production."
+                )
+        elif not self.jwt_secret_key.strip():
+            raise ValueError("JWT_SECRET_KEY must not be empty.")
+
     jwt_secret_key: str = Field(default="dev-only-insecure-change-me-32-bytes-minimum")
     jwt_algorithm: str = "HS256"
 
