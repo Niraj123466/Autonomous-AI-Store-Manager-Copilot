@@ -120,7 +120,7 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
     <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
       <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
         <Clock className="h-4 w-4 text-indigo-600" />
-        <span>Triggers & Recent Executions</span>
+        <span>Schedules &amp; Recent Runs</span>
       </div>
 
       {errorMsg && (
@@ -183,6 +183,9 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
               <option key={id} value={id} />
             ))}
           </datalist>
+          <p className="mt-1 text-[10px] text-slate-500">
+            Internal ID — ask an Administrator if unsure.
+          </p>
         </div>
 
         <div>
@@ -240,8 +243,8 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
                 value={clockMode}
                 onChange={(e) => setClockMode(e.target.value as ClockMode)}
               >
-                <option value="simulated">Simulated</option>
-                <option value="wall_utc">Wall UTC</option>
+                <option value="simulated">Store Time</option>
+                <option value="wall_utc">Real-World Time (UTC)</option>
               </select>
             </div>
           </>
@@ -265,7 +268,9 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
               </select>
             </div>
             <div className="md:col-span-2">
-              <label className="mb-1 block font-medium text-slate-700">Event Filter (JSON)</label>
+              <label className="mb-1 block font-medium text-slate-700">
+                Event Filter (optional JSON)
+              </label>
               <input
                 type="text"
                 aria-label="Event Filter JSON"

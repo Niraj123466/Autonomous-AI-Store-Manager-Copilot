@@ -1,8 +1,62 @@
+@import "@fontsource-variable/inter";
 @import "tailwindcss";
 
+@theme {
+  --font-sans: "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
 @layer base {
+  html {
+    font-family: var(--font-sans);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    text-rendering: optimizeLegibility;
+  }
+
   body {
-    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-family: var(--font-sans);
+    font-size: 0.9375rem; /* 15px readable base */
+    line-height: 1.5;
+    color: var(--color-slate-900);
+    background-color: var(--color-slate-50);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
   }
 }
 
+@layer components {
+  .page-title {
+    @apply text-2xl font-semibold leading-8 tracking-[-0.02em] text-slate-900;
+  }
+
+  .page-subtitle {
+    @apply mt-1 text-sm font-normal leading-5 text-slate-600;
+  }
+
+  .section-title {
+    @apply text-lg font-semibold leading-7 tracking-[-0.015em] text-slate-900;
+  }
+
+  .card-title {
+    @apply text-[15px] font-semibold leading-6 text-slate-900;
+  }
+
+  .kpi-value {
+    @apply text-[30px] font-semibold leading-9 tracking-[-0.02em] text-slate-900 tabular-nums;
+  }
+
+  .meta-text {
+    @apply text-[13px] font-normal leading-5 text-slate-500;
+  }
+
+  .label-text {
+    @apply text-[13px] font-medium leading-5 text-slate-600;
+  }
+}

@@ -109,6 +109,63 @@ def test_rejects_protocol_version_mismatch_and_id_mismatch() -> None:
         t_id.validate_connection(MCPConnectionParams(endpoint_url="https://mock.mcp.local/mcp"))
 
 
+def test_legacy_streamable_http_handshake_fallback_with_session_id() -> None:
+    """Falls back cleanly to 2025-03-26 + Mcp-Session-Id when stateless 2026-07-28 gets 400."""
+    seen: list[tuple[str, str | None, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        method = body["method"]
+        proto = request.headers.get("mcp-protocol-version")
+        sess = request.headers.get("mcp-session-id")
+        seen.append((method, proto, sess))
+
+        # Reject stateless 2026-07-28 calls with HTTP 400 like 2025-x servers do
+        if proto == MCP_PROTOCOL_VERSION:
+            return httpx.Response(400, json={"error": "Unsupported protocol version"})
+        if method == "initialize":
+            return httpx.Response(
+                200,
+                headers={"Mcp-Session-Id": "sess-123"},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "protocolVersion": "2025-03-26",
+                        "serverInfo": {"name": "legacy-mcp", "version": "1.0.0"},
+                        "capabilities": {"tools": {}},
+                    },
+                },
+            )
+        if method == "notifications/initialized":
+            assert sess == "sess-123"
+            return httpx.Response(202)
+        if method == "tools/list":
+            assert sess == "sess-123"
+            return httpx.Response(
+                200,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "tools": [{"name": "read_docs", "inputSchema": {"type": "object"}}]
+                    },
+                },
+            )
+        return httpx.Response(404)
+
+    transport = StreamableHttpMCPTransport(http_transport=httpx.MockTransport(handler))
+    params = MCPConnectionParams(endpoint_url="https://legacy.mcp.local/mcp")
+
+    caps = transport.validate_connection(params)
+    assert caps.protocol_version == "2025-03-26"
+    assert caps.server_info["name"] == "legacy-mcp"
+
+    tools = transport.list_tools(params)
+    assert [t["name"] for t in tools] == ["read_docs"]
+    assert ("notifications/initialized", "2025-03-26", "sess-123") in seen
+
+
 def test_rejects_repeated_cursor_and_structured_jsonrpc_error() -> None:
     def looping_cursor_handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content.decode("utf-8"))

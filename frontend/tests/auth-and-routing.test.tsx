@@ -36,17 +36,27 @@ describe("Authentication and Role-Based Routing", () => {
   it("redirects unauthenticated users to /login", async () => {
     mockFetch(() => jsonResponse({}, 401));
     renderApp(["/"]);
-    expect(await screen.findByText(/Supervisor Dashboard Sign-In/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Store Management Sign-In/i)).toBeInTheDocument();
   });
 
   it("hides admin-only nav items and blocks /mcp for Manager", async () => {
     baseMock(MANAGER_USER, [DEMO_STORE_1]);
     renderApp(["/mcp"], MANAGER_USER);
     await waitFor(() => {
-      expect(screen.getByText(/Operational Overview/i)).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: /Store Overview/i })).toBeInTheDocument();
     });
-    expect(screen.queryByText("MCP Governance")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Connected Systems \(MCP\)/i)).not.toBeInTheDocument();
     expect(screen.queryByText("User Management")).not.toBeInTheDocument();
+  });
+
+  it("hides Activity Builder from nav and redirects /activity-builder to Store Overview", async () => {
+    baseMock(MANAGER_USER, [DEMO_STORE_1]);
+    renderApp(["/activity-builder"], MANAGER_USER);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: /Store Overview/i })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("link", { name: /Activity Builder/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /Activity Builder/i })).not.toBeInTheDocument();
   });
 
   it("shows store selector and admin routes for Administrator", async () => {
@@ -54,7 +64,7 @@ describe("Authentication and Role-Based Routing", () => {
     renderApp(["/"], ADMIN_USER);
     const selector = await screen.findByLabelText("Active Store");
     expect(selector).toBeInTheDocument();
-    expect(screen.getByText("MCP Governance")).toBeInTheDocument();
+    expect(screen.getByText("Connected Systems (MCP)")).toBeInTheDocument();
     expect(screen.getByText("User Management")).toBeInTheDocument();
   });
 

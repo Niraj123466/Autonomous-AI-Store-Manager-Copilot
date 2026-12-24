@@ -2,14 +2,17 @@ import { useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as adminUsersApi from "../api/adminUsers";
 import { ApiError } from "../api/client";
+import { Button } from "../components/common/Button";
 import { EmptyState } from "../components/common/EmptyState";
 import { ErrorBanner } from "../components/common/ErrorBanner";
 import { StatusBadge } from "../components/common/StatusBadge";
 import { useStore } from "../context/StoreContext";
+import { useToast } from "../context/ToastContext";
 
 export function UserManagementPage() {
   const { stores } = useStore();
   const queryClient = useQueryClient();
+  const toast = useToast();
   const [email, setEmail] = useState("");
   const [fullName, setFullName] = useState("");
   const [password, setPassword] = useState("");
@@ -35,8 +38,13 @@ export function UserManagementPage() {
       setPassword("");
       setError(null);
       queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      toast.success("Manager created successfully.");
     },
-    onError: (err) => setError(err instanceof ApiError ? err.message : "Failed to create Manager."),
+    onError: (err) => {
+      const msg = err instanceof ApiError ? err.message : "Failed to create Manager.";
+      setError(msg);
+      toast.error(msg);
+    },
   });
 
   const deactivateMutation = useMutation({
@@ -44,21 +52,27 @@ export function UserManagementPage() {
     onSuccess: () => {
       setError(null);
       queryClient.invalidateQueries({ queryKey: ["admin-users"] });
+      toast.success("Manager account deactivated.");
     },
-    onError: (err) => setError(err instanceof ApiError ? err.message : "Failed to deactivate user."),
+    onError: (err) => {
+      const msg = err instanceof ApiError ? err.message : "Failed to deactivate user.";
+      setError(msg);
+      toast.error(msg);
+    },
   });
 
   function handleCreate(e: FormEvent) {
     e.preventDefault();
+    if (createMutation.isPending) return;
     createMutation.mutate();
   }
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-semibold text-slate-900">User Management</h1>
-        <p className="text-sm text-slate-500">
-          Provision Manager accounts and manage active organization users.
+        <h1 className="page-title">User Management</h1>
+        <p className="page-subtitle">
+          Add new store manager accounts and manage who has access.
         </p>
       </div>
 
@@ -112,13 +126,14 @@ export function UserManagementPage() {
             ))
           )}
         </select>
-        <button
+        <Button
           type="submit"
-          disabled={createMutation.isPending || stores.length === 0}
-          className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+          disabled={stores.length === 0}
+          loading={createMutation.isPending}
+          loadingText="Creating manager..."
         >
           Create Manager
-        </button>
+        </Button>
       </form>
       {stores.length === 0 && (
         <p className="text-xs text-amber-700">
@@ -129,7 +144,7 @@ export function UserManagementPage() {
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
         {usersQuery.data?.items.length ? (
           <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
-            <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+            <thead className="bg-slate-50 text-xs font-semibold tracking-wide text-slate-600">
               <tr>
                 <th className="px-4 py-3">Name</th>
                 <th className="px-4 py-3">Email</th>
@@ -151,14 +166,19 @@ export function UserManagementPage() {
                   </td>
                   <td className="px-4 py-3">
                     {u.role === "Manager" && u.is_active && (
-                      <button
-                        type="button"
-                        disabled={deactivateMutation.isPending}
-                        onClick={() => deactivateMutation.mutate(u.id)}
-                        className="rounded-lg border border-rose-300 bg-white px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        loading={deactivateMutation.isPending && deactivateMutation.variables === u.id}
+                        loadingText="Deactivating..."
+                        disabled={deactivateMutation.isPending && deactivateMutation.variables !== u.id ? false : undefined}
+                        onClick={() => {
+                          if (deactivateMutation.isPending && deactivateMutation.variables === u.id) return;
+                          deactivateMutation.mutate(u.id);
+                        }}
                       >
                         Deactivate
-                      </button>
+                      </Button>
                     )}
                   </td>
                 </tr>
@@ -167,7 +187,7 @@ export function UserManagementPage() {
           </table>
         ) : (
           <div className="p-6">
-            <EmptyState title="No users found" description="No organization users returned." />
+            <EmptyState title="No users found" description="No user accounts found." />
           </div>
         )}
       </div>

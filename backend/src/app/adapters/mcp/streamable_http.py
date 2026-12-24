@@ -16,6 +16,15 @@ from app.adapters.mcp.base import (
 )
 
 MCP_PROTOCOL_VERSION = "2026-07-28"
+SUPPORTED_PROTOCOL_VERSIONS = frozenset(
+    {
+        MCP_PROTOCOL_VERSION,
+        "2025-11-25",
+        "2025-06-18",
+        "2025-03-26",
+    }
+)
+LEGACY_STREAMABLE_PROTOCOL_VERSION = "2025-03-26"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MiB
 MAX_DISCOVERY_PAGES = 20
 MAX_DISCOVERED_TOOLS = 500
@@ -87,27 +96,35 @@ def _build_pinned_target(
 
 
 class StreamableHttpMCPTransport(MCPTransport):
-    """Stateless Streamable HTTP client for MCP 2026-07-28."""
+    """Streamable HTTP client supporting stateless 2026-07-28 and 2025-x MCP servers."""
 
     def __init__(self, http_transport: httpx.BaseTransport | None = None) -> None:
         self._http_transport = http_transport
 
-    def _post_jsonrpc(
+    def _post_jsonrpc_with_headers(
         self,
         params: MCPConnectionParams,
         method: str,
         rpc_params: dict[str, Any],
         *,
+        protocol_version: str = MCP_PROTOCOL_VERSION,
+        include_meta: bool = True,
+        include_mcp_method_header: bool = True,
+        session_id: str | None = None,
         allow_retries: bool = True,
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], httpx.Headers]:
         req_id = str(uuid.uuid4())
-        enriched_params = {
-            **rpc_params,
-            "_meta": {
-                "protocolVersion": MCP_PROTOCOL_VERSION,
-                "client": "autonomous-store-manager",
-            },
-        }
+        enriched_params = (
+            {
+                **rpc_params,
+                "_meta": {
+                    "protocolVersion": protocol_version,
+                    "client": "autonomous-store-manager",
+                },
+            }
+            if include_meta
+            else dict(rpc_params)
+        )
         payload = {
             "jsonrpc": "2.0",
             "id": req_id,
@@ -120,10 +137,13 @@ class StreamableHttpMCPTransport(MCPTransport):
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
-            "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
-            "Mcp-Method": method,
+            "MCP-Protocol-Version": protocol_version,
             **params.headers,
         }
+        if include_mcp_method_header:
+            headers["Mcp-Method"] = method
+        if session_id:
+            headers["Mcp-Session-Id"] = session_id
         if host_header and "host" not in {k.lower() for k in headers}:
             headers["Host"] = host_header
 
@@ -239,26 +259,142 @@ class StreamableHttpMCPTransport(MCPTransport):
                     "MCP server JSON-RPC response missing 'result' object.",
                     health_status="degraded",
                 )
-            return result
+            return result, response.headers
 
         raise MCPConnectionError(
             f"MCP server connection failed after retries: {type(last_exc).__name__}",
             health_status="unreachable",
         )
 
-    def validate_connection(self, params: MCPConnectionParams) -> MCPServerCapabilities:
-        """Stateless 2026-07-28 initialize check (no session handshake)."""
-        result = self._post_jsonrpc(
+    def _post_jsonrpc(
+        self,
+        params: MCPConnectionParams,
+        method: str,
+        rpc_params: dict[str, Any],
+        *,
+        allow_retries: bool = True,
+    ) -> dict[str, Any]:
+        result, _headers = self._post_jsonrpc_with_headers(
+            params,
+            method,
+            rpc_params,
+            allow_retries=allow_retries,
+        )
+        return result
+
+    def _send_initialized_notification(
+        self,
+        params: MCPConnectionParams,
+        *,
+        protocol_version: str,
+        session_id: str | None,
+    ) -> None:
+        """Best-effort notifications/initialized for stateful 2025-x MCP servers."""
+        target_url, host_header, sni_hostname = _build_pinned_target(
+            params.endpoint_url, params.pinned_ips
+        )
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": protocol_version,
+            **params.headers,
+        }
+        if session_id:
+            headers["Mcp-Session-Id"] = session_id
+        if host_header and "host" not in {k.lower() for k in headers}:
+            headers["Host"] = host_header
+        extensions: dict[str, Any] = {}
+        if sni_hostname:
+            extensions["sni_hostname"] = sni_hostname
+        timeout = httpx.Timeout(
+            timeout=params.timeout_seconds,
+            connect=params.connect_timeout_seconds,
+        )
+        try:
+            with httpx.Client(
+                timeout=timeout,
+                follow_redirects=False,
+                transport=self._http_transport,
+            ) as client:
+                client.post(
+                    target_url,
+                    json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                    headers=headers,
+                    extensions=extensions or None,
+                )
+        except httpx.HTTPError:
+            # Some stateless/hybrid servers ignore or reject notifications; proceed to RPC call.
+            pass
+
+    def _open_legacy_session(
+        self, params: MCPConnectionParams
+    ) -> tuple[MCPServerCapabilities, str | None]:
+        """Initialize a 2025-x Streamable HTTP MCP session and return caps + session id."""
+        result, resp_headers = self._post_jsonrpc_with_headers(
             params,
             method="initialize",
             rpc_params={
-                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "protocolVersion": LEGACY_STREAMABLE_PROTOCOL_VERSION,
                 "capabilities": {},
                 "clientInfo": {"name": "autonomous-store-manager", "version": "0.1.0"},
             },
+            protocol_version=LEGACY_STREAMABLE_PROTOCOL_VERSION,
+            include_meta=False,
+            include_mcp_method_header=False,
         )
         protocol_version = str(result.get("protocolVersion") or "")
-        if protocol_version != MCP_PROTOCOL_VERSION:
+        if protocol_version not in SUPPORTED_PROTOCOL_VERSIONS:
+            supported = ", ".join(sorted(SUPPORTED_PROTOCOL_VERSIONS))
+            raise MCPConnectionError(
+                f"MCP server protocolVersion '{protocol_version or 'missing'}' "
+                f"does not match supported versions ({supported}).",
+                health_status="degraded",
+            )
+        session_id = resp_headers.get("mcp-session-id")
+        self._send_initialized_notification(
+            params, protocol_version=protocol_version, session_id=session_id
+        )
+        server_info = result.get("serverInfo")
+        capabilities = result.get("capabilities")
+        return (
+            MCPServerCapabilities(
+                protocol_version=protocol_version,
+                server_info=dict(server_info) if isinstance(server_info, dict) else {},
+                capabilities=dict(capabilities) if isinstance(capabilities, dict) else {},
+            ),
+            session_id,
+        )
+
+    @staticmethod
+    def _should_fallback_to_legacy(exc: MCPConnectionError) -> bool:
+        msg = str(exc)
+        return (
+            "HTTP 400" in msg
+            or "HTTP 406" in msg
+            or "session" in msg.lower()
+            or "not initialized" in msg.lower()
+        )
+
+    def validate_connection(self, params: MCPConnectionParams) -> MCPServerCapabilities:
+        """Initialize check: tries stateless 2026-07-28 first, then 2025-x Streamable HTTP."""
+        try:
+            result = self._post_jsonrpc(
+                params,
+                method="initialize",
+                rpc_params={
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {"name": "autonomous-store-manager", "version": "0.1.0"},
+                },
+            )
+        except MCPConnectionError as exc:
+            if self._should_fallback_to_legacy(exc):
+                caps, _session_id = self._open_legacy_session(params)
+                return caps
+            raise
+
+        protocol_version = str(result.get("protocolVersion") or "")
+        if protocol_version not in SUPPORTED_PROTOCOL_VERSIONS:
             raise MCPConnectionError(
                 f"MCP server protocolVersion '{protocol_version or 'missing'}' "
                 f"does not match required '{MCP_PROTOCOL_VERSION}'.",
@@ -273,7 +409,30 @@ class StreamableHttpMCPTransport(MCPTransport):
         )
 
     def list_tools(self, params: MCPConnectionParams) -> list[dict[str, Any]]:
-        """Stateless paginated tools/list call with bounded page, cursor, and tool counts."""
+        """Paginated tools/list supporting stateless 2026-07-28 and 2025-x sessions."""
+        try:
+            return self._list_tools_impl(params)
+        except MCPConnectionError as exc:
+            if not self._should_fallback_to_legacy(exc):
+                raise
+            caps, session_id = self._open_legacy_session(params)
+            return self._list_tools_impl(
+                params,
+                protocol_version=caps.protocol_version,
+                include_meta=False,
+                include_mcp_method_header=False,
+                session_id=session_id,
+            )
+
+    def _list_tools_impl(
+        self,
+        params: MCPConnectionParams,
+        *,
+        protocol_version: str = MCP_PROTOCOL_VERSION,
+        include_meta: bool = True,
+        include_mcp_method_header: bool = True,
+        session_id: str | None = None,
+    ) -> list[dict[str, Any]]:
         collected: list[dict[str, Any]] = []
         cursor: str | None = None
         seen_cursors: set[str] = set()
@@ -282,7 +441,15 @@ class StreamableHttpMCPTransport(MCPTransport):
             rpc_params: dict[str, Any] = {}
             if cursor is not None:
                 rpc_params["cursor"] = cursor
-            result = self._post_jsonrpc(params, method="tools/list", rpc_params=rpc_params)
+            result, _headers = self._post_jsonrpc_with_headers(
+                params,
+                method="tools/list",
+                rpc_params=rpc_params,
+                protocol_version=protocol_version,
+                include_meta=include_meta,
+                include_mcp_method_header=include_mcp_method_header,
+                session_id=session_id,
+            )
             tools = result.get("tools")
             if not isinstance(tools, list):
                 raise MCPConnectionError(
@@ -316,13 +483,28 @@ class StreamableHttpMCPTransport(MCPTransport):
         arguments: dict[str, Any],
         allow_retries: bool = True,
     ) -> MCPToolCallResult:
-        """Invoke an MCP tool over stateless Streamable HTTP (2026-07-28)."""
-        result = self._post_jsonrpc(
-            params,
-            method="tools/call",
-            rpc_params={"name": tool_name, "arguments": arguments},
-            allow_retries=allow_retries,
-        )
+        """Invoke an MCP tool over Streamable HTTP (2026-07-28 or 2025-x fallback)."""
+        try:
+            result = self._post_jsonrpc(
+                params,
+                method="tools/call",
+                rpc_params={"name": tool_name, "arguments": arguments},
+                allow_retries=allow_retries,
+            )
+        except MCPConnectionError as exc:
+            if not self._should_fallback_to_legacy(exc):
+                raise
+            caps, session_id = self._open_legacy_session(params)
+            result, _headers = self._post_jsonrpc_with_headers(
+                params,
+                method="tools/call",
+                rpc_params={"name": tool_name, "arguments": arguments},
+                protocol_version=caps.protocol_version,
+                include_meta=False,
+                include_mcp_method_header=False,
+                session_id=session_id,
+                allow_retries=allow_retries,
+            )
         raw_content = result.get("content")
         content_list: list[dict[str, Any]] = (
             [item for item in raw_content if isinstance(item, dict)]

@@ -67,14 +67,14 @@ describe("Store Overview, Monitoring Findings & Pause/Resume (DASH-01, DASH-02)"
     const user = userEvent.setup();
     renderApp(["/"], MANAGER_USER);
 
-    const pauseBtn = await screen.findByRole("button", { name: /Pause Autonomous Execution/i });
+    const pauseBtn = await screen.findByRole("button", { name: /Pause Automatic Handling/i });
     await user.click(pauseBtn);
     const reasonInput = screen.getByPlaceholderText(/Optional reason/i);
     await user.type(reasonInput, "Inventory count");
     await user.click(screen.getByRole("button", { name: /^Pause$/i }));
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Resume Autonomous Execution/i })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /Resume Automatic Handling/i })).toBeInTheDocument();
       expect(screen.getByText(/Reason: Inventory count/i)).toBeInTheDocument();
     });
   });
@@ -124,7 +124,7 @@ describe("Store Overview, Monitoring Findings & Pause/Resume (DASH-01, DASH-02)"
     await user.click(screen.getByRole("button", { name: /Acknowledge/i }));
 
     await waitFor(() => {
-      expect(screen.getAllByText("acknowledged").length).toBeGreaterThan(0);
+      expect(screen.getAllByText("Acknowledged").length).toBeGreaterThan(0);
     });
   });
 
@@ -157,7 +157,7 @@ describe("Store Overview, Monitoring Findings & Pause/Resume (DASH-01, DASH-02)"
     });
 
     renderApp(["/"], MANAGER_USER);
-    const label = await screen.findByText("Low Stock SKUs");
+    const label = await screen.findByText(/Products running low/i);
     const card = label.closest("div.rounded-xl");
     expect(card).toHaveTextContent("2");
   });
@@ -178,7 +178,7 @@ describe("Store Overview, Monitoring Findings & Pause/Resume (DASH-01, DASH-02)"
 
     const user = userEvent.setup();
     renderApp(["/monitoring"], MANAGER_USER);
-    await user.click(await screen.findByRole("button", { name: /Run Monitoring Scan/i }));
+    await user.click(await screen.findByRole("button", { name: /Check Store Now/i }));
     expect(await screen.findByText("Monitoring scan unavailable.")).toBeInTheDocument();
   });
 

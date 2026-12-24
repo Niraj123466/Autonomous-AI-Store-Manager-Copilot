@@ -5,15 +5,20 @@ import * as copilotApi from "../api/copilot";
 import * as execApi from "../api/executions";
 import * as monApi from "../api/monitoring";
 import * as storeApi from "../api/stores";
+import { Button } from "../components/common/Button";
 import { ConfirmModal } from "../components/common/ConfirmModal";
 import { EmptyState } from "../components/common/EmptyState";
 import { ErrorBanner } from "../components/common/ErrorBanner";
 import { StatusBadge } from "../components/common/StatusBadge";
 import { useStore } from "../context/StoreContext";
+import { useToast } from "../context/ToastContext";
+import { formatComplaintTitle, formatSourceType, formatStatusLabel } from "../utils/displayLabels";
 
 export function OverviewPage() {
   const { activeStore, activeStoreId, isLoading: storeLoading } = useStore();
   const queryClient = useQueryClient();
+  const toast = useToast();
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [modalTarget, setModalTarget] = useState<{
     kind: "execution" | "monitoring";
     action: "pause" | "resume";
@@ -111,12 +116,32 @@ export function OverviewPage() {
         ? monApi.pauseMonitoring(activeStoreId, reason || undefined)
         : monApi.resumeMonitoring(activeStoreId, reason || undefined);
     },
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: ["execution-state", activeStoreId] });
       queryClient.invalidateQueries({ queryKey: ["monitoring-state", activeStoreId] });
+      const targetLabel =
+        variables.kind === "execution" ? "Automatic task handling" : "Automatic store monitoring";
+      toast.success(`${targetLabel} ${variables.action === "pause" ? "paused" : "resumed"}.`);
+      setModalTarget(null);
+    },
+    onError: () => {
+      toast.error("Unable to update store automation state. Please try again.");
       setModalTarget(null);
     },
   });
+
+  async function handleRefresh() {
+    if (isRefreshing) return;
+    setIsRefreshing(true);
+    try {
+      await queryClient.invalidateQueries({ refetchType: "active" });
+      toast.success("Store data refreshed successfully.");
+    } catch {
+      toast.error("Failed to refresh store data. Please try again.");
+    } finally {
+      setIsRefreshing(false);
+    }
+  }
 
   if (storeLoading) {
     return <div className="text-sm text-slate-500">Loading store context...</div>;
@@ -154,33 +179,43 @@ export function OverviewPage() {
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-semibold text-slate-900">
-            {activeStore.name} — Operational Overview
-          </h1>
-          <p className="text-sm text-slate-500">
-            Simulated Clock:{" "}
+        <div className="min-w-0">
+          <h1 className="page-title">Store overview</h1>
+          <p className="page-subtitle">
+            Your store&apos;s sales, staffing, stock levels and operational issues at a glance.
+          </p>
+          <p className="meta-text mt-1 tabular-nums">
+            Store time:{" "}
             <span className="font-medium text-slate-700">
               {clockQuery.data?.current_sim_time
                 ? (() => {
                     const parsed = new Date(clockQuery.data.current_sim_time);
                     return Number.isNaN(parsed.getTime())
                       ? clockQuery.data.current_sim_time
-                      : `${parsed.toLocaleString("en-US", { timeZone: activeStore.timezone })} (${activeStore.timezone})`;
+                      : `${parsed.toLocaleString("en-US", {
+                          month: "short",
+                          day: "numeric",
+                          year: "numeric",
+                          hour: "numeric",
+                          minute: "2-digit",
+                          second: "2-digit",
+                          timeZone: activeStore.timezone,
+                        })} (${activeStore.timezone})`;
                   })()
                 : "Loading..."}
             </span>
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => queryClient.invalidateQueries()}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+        <Button
+          variant="secondary"
+          loading={isRefreshing}
+          loadingText="Refreshing..."
+          icon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+          onClick={handleRefresh}
         >
-          <RefreshCw className="h-3.5 w-3.5" />
           Refresh
-        </button>
+        </Button>
       </div>
 
       {hasError && (
@@ -190,18 +225,19 @@ export function OverviewPage() {
         />
       )}
 
-      {/* Autonomous Execution & Monitoring Controls (DASH-02) */}
+      {/* Automatic Task Handling & Monitoring Controls (DASH-02) */}
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
-                Autonomous Execution
-              </div>
+              <div className="card-title">Automatic task handling</div>
               <div className="mt-1 flex flex-wrap items-center gap-2">
-                <StatusBadge label={execStatus} />
+                <StatusBadge
+                  label={formatStatusLabel(execStatus)}
+                  tone={execStatus === "active" ? "green" : "amber"}
+                />
                 {execStateQuery.data?.reason && (
-                  <span className="text-xs text-slate-500">Reason: {execStateQuery.data.reason}</span>
+                  <span className="meta-text">Reason: {execStateQuery.data.reason}</span>
                 )}
               </div>
             </div>
@@ -209,34 +245,39 @@ export function OverviewPage() {
               <button
                 type="button"
                 onClick={() => setModalTarget({ kind: "execution", action: "pause" })}
-                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-700"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-amber-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-amber-700"
               >
                 <Pause className="h-3.5 w-3.5" />
-                Pause Autonomous Execution
+                Pause Automatic Handling
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => setModalTarget({ kind: "execution", action: "resume" })}
-                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-emerald-700"
               >
                 <Play className="h-3.5 w-3.5" />
-                Resume Autonomous Execution
+                Resume Automatic Handling
               </button>
             )}
           </div>
+          <p className="mt-2.5 text-sm leading-5 text-slate-600">
+            Routine tasks can be handled automatically. Purchases, stock transfers and other actions
+            requiring manager approval will wait for your approval before proceeding.
+          </p>
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className="text-xs font-medium uppercase tracking-wide text-slate-500">
-                Proactive Monitoring
-              </div>
+              <div className="card-title">Automatic store monitoring</div>
               <div className="mt-1 flex flex-wrap items-center gap-2">
-                <StatusBadge label={monStatus} />
+                <StatusBadge
+                  label={formatStatusLabel(monStatus)}
+                  tone={monStatus === "active" ? "green" : "amber"}
+                />
                 {monStateQuery.data?.reason && (
-                  <span className="text-xs text-slate-500">Reason: {monStateQuery.data.reason}</span>
+                  <span className="meta-text">Reason: {monStateQuery.data.reason}</span>
                 )}
               </div>
             </div>
@@ -244,7 +285,7 @@ export function OverviewPage() {
               <button
                 type="button"
                 onClick={() => setModalTarget({ kind: "monitoring", action: "pause" })}
-                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
               >
                 <Pause className="h-3.5 w-3.5" />
                 Pause Monitoring
@@ -253,7 +294,7 @@ export function OverviewPage() {
               <button
                 type="button"
                 onClick={() => setModalTarget({ kind: "monitoring", action: "resume" })}
-                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-emerald-700"
               >
                 <Play className="h-3.5 w-3.5" />
                 Resume Monitoring
@@ -266,53 +307,51 @@ export function OverviewPage() {
       {/* KPI Summary Cards */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <div className="text-xs font-medium text-slate-500">Latest Daily Sales</div>
-          <div className="mt-1 text-2xl font-semibold text-slate-900">
+          <div className="label-text">Latest daily sales</div>
+          <div className="kpi-value mt-1.5">
             {latestSales ? `$${latestSales.net_sales_amount}` : "—"}
           </div>
-          <div className="mt-1 text-xs text-slate-500">
+          <div className="meta-text mt-1 tabular-nums">
             Target: {latestSales?.target_amount ? `$${latestSales.target_amount}` : "—"}
           </div>
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <div className="text-xs font-medium text-slate-500">Low Stock SKUs</div>
-          <div className="mt-1 text-2xl font-semibold text-slate-900">{lowStockCount}</div>
-          <div className="mt-1 text-xs text-slate-500">Tracked balances</div>
+          <div className="label-text">Products running low</div>
+          <div className="kpi-value mt-1.5">{lowStockCount}</div>
+          <div className="meta-text mt-1">Items needing restock</div>
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <div className="text-xs font-medium text-slate-500">Shift Coverage</div>
-          <div className="mt-1 text-2xl font-semibold text-slate-900">
+          <div className="label-text">Shift coverage</div>
+          <div className="kpi-value mt-1.5">
             {coverageQuery.data && coverageQuery.data.length > 0
               ? `${coverageQuery.data.reduce((s, c) => s + c.scheduled_count, 0)}/${coverageQuery.data.reduce((s, c) => s + c.required_count, 0)}`
               : "—"}
           </div>
-          <div className="mt-1 text-xs text-slate-500">
+          <div className="meta-text mt-1 tabular-nums">
             Shortfall: {coverageQuery.data?.reduce((s, c) => s + c.shortfall, 0) ?? 0}
           </div>
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <div className="text-xs font-medium text-slate-500">Open Findings</div>
-          <div className="mt-1 text-2xl font-semibold text-slate-900">{openFindingsCount}</div>
-          <div className="mt-1 text-xs text-slate-500">MON-01, 05, 07, 09, 10</div>
+          <div className="label-text">Open store issues</div>
+          <div className="kpi-value mt-1.5">{openFindingsCount}</div>
+          <div className="meta-text mt-1">Automatic store checks</div>
         </div>
 
         <div className="rounded-xl border border-slate-200 bg-white p-4">
-          <div className="text-xs font-medium text-slate-500">Pending H-Approvals</div>
-          <div className="mt-1 text-2xl font-semibold text-slate-900">{pendingApprovalsCount}</div>
-          <div className="mt-1 text-xs text-slate-500">Open tasks: {openTasksCount}</div>
+          <div className="label-text">Actions awaiting approval</div>
+          <div className="kpi-value mt-1.5">{pendingApprovalsCount}</div>
+          <div className="meta-text mt-1 tabular-nums">Open tasks: {openTasksCount}</div>
         </div>
       </div>
 
-      {/* Prioritized Issue Queue (MON-10) */}
+      {/* Top Issues to Review (MON-10) */}
       <div className="rounded-xl border border-slate-200 bg-white p-5">
-        <h2 className="text-base font-semibold text-slate-900">
-          Prioritized Issue Queue (MON-10)
-        </h2>
-        <p className="mt-0.5 text-xs text-slate-500">
-          Deterministic ranking of open monitoring findings, overdue tasks, and service tickets.
+        <h2 className="section-title">Top issues to review</h2>
+        <p className="mt-1 text-sm text-slate-600">
+          Ordered by urgency across open store issues, overdue tasks, and maintenance requests.
         </p>
 
         <div className="mt-4 space-y-2">
@@ -320,25 +359,36 @@ export function OverviewPage() {
             prioritiesQuery.data.items.slice(0, 8).map((item) => (
               <div
                 key={`${item.source_type}-${item.source_id}`}
-                className="flex items-center justify-between rounded-lg border border-slate-200 px-4 py-2.5 text-sm"
+                className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 px-4 py-3 text-sm"
               >
-                <div className="flex items-center gap-3">
-                  <span className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 text-xs font-semibold text-slate-700">
+                <div className="flex min-w-0 items-center gap-3">
+                  <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-100 text-[13px] font-semibold tabular-nums text-slate-700">
                     {item.rank}
                   </span>
-                  <div>
-                    <div className="font-medium text-slate-900">{item.title}</div>
-                    <div className="text-xs text-slate-500">
-                      {item.activity_id ?? item.source_type} • Score{" "}
+                  <div className="min-w-0">
+                    <div className="font-medium leading-5 text-slate-900">
+                      {formatComplaintTitle(item.title)}
+                    </div>
+                    <div className="meta-text tabular-nums">
+                      {formatSourceType(item.source_type)} • Urgency{" "}
                       {item.composite_priority_score.toFixed(1)}
                     </div>
                   </div>
                 </div>
-                <StatusBadge label={item.severity_or_priority} />
+                <StatusBadge
+                  label={formatStatusLabel(item.severity_or_priority)}
+                  tone={
+                    ["critical", "high"].includes(item.severity_or_priority.toLowerCase())
+                      ? "red"
+                      : item.severity_or_priority.toLowerCase() === "medium"
+                        ? "amber"
+                        : "slate"
+                  }
+                />
               </div>
             ))
           ) : (
-            <div className="text-sm text-slate-500">No prioritized issues detected.</div>
+            <div className="text-sm text-slate-500">No urgent issues right now.</div>
           )}
         </div>
       </div>
@@ -348,16 +398,19 @@ export function OverviewPage() {
         title={
           modalTarget
             ? `${modalTarget.action === "pause" ? "Pause" : "Resume"} ${
-                modalTarget.kind === "execution" ? "Autonomous Execution" : "Proactive Monitoring"
+                modalTarget.kind === "execution"
+                  ? "Automatic Task Handling"
+                  : "Automatic Store Monitoring"
               }`
             : ""
         }
         description={
           modalTarget?.action === "pause"
-            ? "New background scans will be skipped while paused. You may provide an optional reason."
-            : "Background scans and eligible queued work will resume for this store."
+            ? "Automatic checks will pause for this store until resumed. You can add an optional reason below."
+            : "Automatic checks and waiting tasks will start again for this store."
         }
         confirmLabel={modalTarget?.action === "pause" ? "Pause" : "Resume"}
+        loadingText={modalTarget?.action === "pause" ? "Pausing..." : "Resuming..."}
         requireReason={false}
         reasonPlaceholder="Optional reason (max 500 characters)..."
         maxLength={500}

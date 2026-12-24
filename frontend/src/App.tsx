@@ -4,7 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "./components/layout/AppShell";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { StoreProvider } from "./context/StoreContext";
-import { ActivityBuilderPage } from "./pages/ActivityBuilderPage";
+import { ToastProvider } from "./context/ToastContext";
 import { ApprovalsPage } from "./pages/ApprovalsPage";
 import { AuditLogsPage } from "./pages/AuditLogsPage";
 import { CopilotPage } from "./pages/CopilotPage";
@@ -89,14 +89,6 @@ export function AppRoutes() {
         }
       />
       <Route
-        path="/activity-builder"
-        element={
-          <ProtectedRoute>
-            <ActivityBuilderPage />
-          </ProtectedRoute>
-        }
-      />
-      <Route
         path="/audit-logs"
         element={
           <ProtectedRoute>
@@ -128,13 +120,15 @@ export function AppRoutes() {
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
-        <AuthProvider>
-          <StoreProvider>
-            <AppRoutes />
-          </StoreProvider>
-        </AuthProvider>
-      </BrowserRouter>
+      <ToastProvider>
+        <BrowserRouter>
+          <AuthProvider>
+            <StoreProvider>
+              <AppRoutes />
+            </StoreProvider>
+          </AuthProvider>
+        </BrowserRouter>
+      </ToastProvider>
     </QueryClientProvider>
   );
 }

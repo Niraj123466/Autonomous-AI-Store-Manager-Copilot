@@ -60,7 +60,12 @@ describe("Copilot Proposals & H-Type Approvals", () => {
     const user = userEvent.setup();
     renderApp(["/copilot"], ADMIN_USER);
     await user.click(await screen.findByText("Stock Check"));
-    expect(await screen.findByText(/Action Proposal: wms.create_transfer/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Proposed Action: Store Action/i)).toBeInTheDocument();
+    expect(screen.getByText(/Action ID: wms.create_transfer/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Submitting sends this request to the Approvals page/i)
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Submit for Approval/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Confirm Action/i })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Reject/i })).toBeInTheDocument();
   });
@@ -106,7 +111,10 @@ describe("Copilot Proposals & H-Type Approvals", () => {
 
     const user = userEvent.setup();
     renderApp(["/approvals"], MANAGER_USER);
-    await user.click(await screen.findByRole("button", { name: /^Approve$/i }));
+    expect(await screen.findAllByRole("heading", { name: "Purchase Request" })).toHaveLength(1);
+    expect(screen.getByText("SKU-001")).toBeInTheDocument();
+    expect(screen.getByText("20 unit(s)")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /^Approve$/i }));
 
     const submitBtn = screen.getByRole("button", { name: /Approve & Execute/i });
     expect(submitBtn).toBeDisabled();
@@ -116,7 +124,7 @@ describe("Copilot Proposals & H-Type Approvals", () => {
     await user.click(submitBtn);
 
     await waitFor(() => {
-      expect(screen.getByText(/No approval requests/i)).toBeInTheDocument();
+      expect(screen.getByText(/No actions awaiting approval/i)).toBeInTheDocument();
     });
   });
 
@@ -199,7 +207,7 @@ describe("Copilot Proposals & H-Type Approvals", () => {
 
     const q1 = await screen.findByText("First query: create ticket", {}, { timeout: 3000 });
     const r1 = screen.getByText("Prepared ticket proposal.");
-    const propHeader = screen.getByText(/Action Proposal: sim\.aut_22\.create_ticket/i);
+    const propHeader = screen.getByText(/Proposed Action: Create Store Issue Follow-up/i);
     const q2 = screen.getByText("Second query: check sales");
     const r2 = screen.getByText("Sales are on track.");
 
@@ -354,7 +362,7 @@ describe("Copilot Proposals & H-Type Approvals", () => {
     expect(screen.getByRole("cell", { name: "Demo Product 03" })).toBeInTheDocument();
     expect(screen.queryByText(/Tools:/i)).not.toBeInTheDocument();
     expect(screen.queryByText("{}")).not.toBeInTheDocument();
-    const detailsEl = screen.getByText("Details").closest("details");
+    const detailsEl = screen.getByText("Technical details").closest("details");
     expect(detailsEl).not.toHaveAttribute("open");
   });
 

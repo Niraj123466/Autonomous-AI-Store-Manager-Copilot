@@ -23,6 +23,11 @@ import {
 } from "../api/workflows";
 import { TriggerManagementPanel } from "../components/workflows/TriggerManagementPanel";
 import { useStore } from "../context/StoreContext";
+import {
+  formatCapabilityDescription,
+  formatDepartmentLabel,
+  formatRiskLabel,
+} from "../utils/displayLabels";
 import type {
   PlannerCapabilityItem,
   WorkflowDefinitionRead,
@@ -368,9 +373,9 @@ export function ActivityBuilderPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">Activity & Workflow Builder</h1>
+          <h1 className="text-xl font-semibold text-slate-900">Activity Builder</h1>
           <p className="text-sm text-slate-500">
-            Compose, validate, and publish store workflows from approved capabilities.
+            Create, check, and activate automated store routines from approved actions.
           </p>
         </div>
 
@@ -413,7 +418,7 @@ export function ActivityBuilderPage() {
       <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
         <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-slate-800">
           <Sparkles className="h-4 w-4 text-indigo-600" />
-          <span>Natural-Language Activity Builder</span>
+          <span>Describe a Routine in Plain English</span>
         </div>
         <div className="flex flex-col gap-2 sm:flex-row">
           <textarea
@@ -459,7 +464,7 @@ export function ActivityBuilderPage() {
         {/* Left: Capability Palette */}
         <aside className="rounded-xl border border-slate-200 bg-white p-3 lg:col-span-3">
           <div className="mb-2 flex items-center justify-between">
-            <h2 className="text-sm font-semibold text-slate-800">Capabilities</h2>
+            <h2 className="text-sm font-semibold text-slate-800">Available Actions</h2>
             <button
               type="button"
               onClick={handleAddConditionNode}
@@ -472,7 +477,7 @@ export function ActivityBuilderPage() {
           <input
             type="search"
             aria-label="Filter capabilities"
-            placeholder="Search capabilities..."
+            placeholder="Search available actions..."
             className="mb-2 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
             value={capSearch}
             onChange={(e) => setCapSearch(e.target.value)}
@@ -495,24 +500,32 @@ export function ActivityBuilderPage() {
                     <span>Add</span>
                   </button>
                 </div>
-                <div className="mt-1 text-[11px] text-slate-500">{cap.description}</div>
+                <div className="mt-1 text-[11px] text-slate-500">
+                  {formatCapabilityDescription(cap.capability_key, cap.description)}
+                </div>
                 <div className="mt-1.5 flex flex-wrap gap-1">
                   <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-700">
-                    {cap.department}
+                    {formatDepartmentLabel(cap.department)}
                   </span>
                   <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-700">
-                    {cap.capability_source}
-                  </span>
-                  <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-700">
-                    risk: {cap.risk_level}
+                    {formatRiskLabel(cap.risk_level)}
                   </span>
                   {cap.autonomy_eligibility === "h_approval_required" && (
                     <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800">
                       <ShieldAlert className="h-2.5 w-2.5" />
-                      Approval
+                      Needs Approval
                     </span>
                   )}
                 </div>
+                <details className="mt-1.5 text-[10px] text-slate-500">
+                  <summary className="cursor-pointer select-none hover:text-slate-700">
+                    Technical details
+                  </summary>
+                  <div className="mt-1 space-y-0.5 break-all rounded bg-slate-50 p-1.5">
+                    <div className="font-mono">{cap.capability_key}</div>
+                    <div>Source: {cap.capability_source}</div>
+                  </div>
+                </details>
               </div>
             ))}
           </div>
@@ -606,7 +619,7 @@ export function ActivityBuilderPage() {
           <div className="relative min-h-[340px] flex-1 overflow-auto rounded-lg border border-dashed border-slate-200 bg-slate-50">
             {steps.length === 0 ? (
               <div className="flex h-full min-h-[340px] items-center justify-center p-6 text-center text-xs text-slate-500">
-                Add capabilities or conditions from the left palette, or describe a workflow above.
+                Add actions or conditions from Available Actions on the left, or describe a routine above.
               </div>
             ) : (
               <div className="relative min-h-[340px] min-w-[440px]">
@@ -879,8 +892,8 @@ export function ActivityBuilderPage() {
                       });
                     }}
                   >
-                    <option value="fail_fast">Fail Fast</option>
-                    <option value="continue_on_error">Continue on Error</option>
+                    <option value="fail_fast">Stop on error</option>
+                    <option value="continue_on_error">Continue on error</option>
                     <option value="fallback">Fallback Step</option>
                   </select>
                 </div>

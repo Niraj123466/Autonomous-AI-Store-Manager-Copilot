@@ -9,7 +9,6 @@ import {
   Server,
   Store,
   Users,
-  Workflow,
   X,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
@@ -18,11 +17,10 @@ const NAV_ITEMS = [
   { to: "/", label: "Store Overview", icon: LayoutDashboard, adminOnly: false },
   { to: "/copilot", label: "AI Copilot", icon: Bot, adminOnly: false },
   { to: "/approvals", label: "Approvals", icon: CheckSquare, adminOnly: false },
-  { to: "/tasks", label: "Tasks & Execution", icon: ClipboardList, adminOnly: false },
-  { to: "/monitoring", label: "Monitoring", icon: Activity, adminOnly: false },
-  { to: "/activity-builder", label: "Activity Builder", icon: Workflow, adminOnly: false },
+  { to: "/tasks", label: "Tasks & Progress", icon: ClipboardList, adminOnly: false },
+  { to: "/monitoring", label: "Store Monitoring", icon: Activity, adminOnly: false },
   { to: "/audit-logs", label: "Audit Logs", icon: ScrollText, adminOnly: false },
-  { to: "/mcp", label: "MCP Governance", icon: Server, adminOnly: true },
+  { to: "/mcp", label: "Connected Systems (MCP)", icon: Server, adminOnly: true },
   { to: "/users", label: "User Management", icon: Users, adminOnly: true },
 ];
 
@@ -45,7 +43,7 @@ export function Sidebar({
           </div>
           <div className="leading-tight">
             <div className="text-sm font-semibold text-slate-900">Store Manager</div>
-            <div className="text-[11px] text-slate-500">Supervisor Console</div>
+            <div className="text-xs text-slate-500">Store management</div>
           </div>
         </div>
         {onClose && (

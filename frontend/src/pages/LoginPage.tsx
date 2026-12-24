@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
 import { Store } from "lucide-react";
 import { ApiError } from "../api/client";
+import { Button } from "../components/common/Button";
 import { ErrorBanner } from "../components/common/ErrorBanner";
 import { useAuth } from "../context/AuthContext";
 
@@ -19,6 +20,7 @@ export function LoginPage() {
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     setError(null);
     clearSessionMessage();
     setSubmitting(true);
@@ -44,8 +46,8 @@ export function LoginPage() {
             <Store className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="text-lg font-semibold text-slate-900">Autonomous Store Manager</h1>
-            <p className="text-xs text-slate-500">Supervisor Dashboard Sign-In</p>
+            <h1 className="section-title">Store Manager</h1>
+            <p className="meta-text">Store management sign-in</p>
           </div>
         </div>
 
@@ -57,7 +59,7 @@ export function LoginPage() {
 
         <form onSubmit={handleSubmit} className="mt-6 space-y-4">
           <div>
-            <label htmlFor="login-email" className="block text-xs font-medium text-slate-700">
+            <label htmlFor="login-email" className="label-text block">
               Email address
             </label>
             <input
@@ -73,7 +75,7 @@ export function LoginPage() {
           </div>
 
           <div>
-            <label htmlFor="login-password" className="block text-xs font-medium text-slate-700">
+            <label htmlFor="login-password" className="label-text block">
               Password
             </label>
             <input
@@ -87,13 +89,14 @@ export function LoginPage() {
             />
           </div>
 
-          <button
+          <Button
             type="submit"
-            disabled={submitting}
-            className="w-full rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+            loading={submitting}
+            loadingText="Signing in..."
+            className="w-full py-2.5"
           >
-            {submitting ? "Signing in..." : "Sign in"}
-          </button>
+            Sign in
+          </Button>
         </form>
       </div>
     </div>

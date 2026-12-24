@@ -27,10 +27,10 @@ describe("Tasks & Autonomous Execution (AUT-11, AUT-12, AUT-13, AUT-22, AUT-30)"
 
     const user = userEvent.setup();
     renderApp(["/tasks"], MANAGER_USER);
-    expect(await screen.findByText(/Autonomous execution is paused for this store/i)).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /Trigger Scan/i }));
+    expect(await screen.findByText(/Automatic task handling is paused for this store/i)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /Check for New Tasks/i }));
     await waitFor(() => {
-      expect(screen.getByText(/Scan skipped: autonomous execution is currently paused/i)).toBeInTheDocument();
+      expect(screen.getByText(/Check skipped: automatic task handling is currently paused/i)).toBeInTheDocument();
     });
   });
 
@@ -81,16 +81,16 @@ describe("Tasks & Autonomous Execution (AUT-11, AUT-12, AUT-13, AUT-22, AUT-30)"
     const user = userEvent.setup();
     renderApp(["/tasks"], MANAGER_USER);
 
-    await user.click(await screen.findByRole("button", { name: "Operational Tasks" }));
+    await user.click(await screen.findByRole("button", { name: "Store Tasks" }));
     expect(
-      await screen.findByText("TASK-DEMO-001 • Escalation level: 1 • Due: 2026-12-16T10:00:00Z"),
+      await screen.findByText(/TASK-DEMO-001 • Escalation level: 1 • Due:/i),
     ).toBeInTheDocument();
     // Task without ref or type must NOT have a dangling leading bullet
     const noRefMeta = screen.getByText("Escalation level: 0");
     expect(noRefMeta.textContent).not.toMatch(/^•/);
 
-    await user.click(screen.getByRole("button", { name: "Service Tickets" }));
-    expect(await screen.findByText("Queue: customer_service")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Maintenance & Issue Requests" }));
+    expect(await screen.findByText("Queue: Customer Service")).toBeInTheDocument();
   });
 
   it("renders job ID, target reference, and timestamp on AUT-30 execution cards (UI-013)", async () => {
@@ -118,8 +118,11 @@ describe("Tasks & Autonomous Execution (AUT-11, AUT-12, AUT-13, AUT-22, AUT-30)"
     });
 
     renderApp(["/tasks"], MANAGER_USER);
-    expect(await screen.findByText("#12345678")).toBeInTheDocument();
-    expect(screen.getByText(/Target: task-overdue-001/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/A reminder was recently sent\. Another reminder is not due yet\./i)
+    ).toBeInTheDocument();
+    expect(screen.getByText("#12345678")).toBeInTheDocument();
+    expect(screen.getByText(/task-overdue-001/i)).toBeInTheDocument();
   });
 });
 

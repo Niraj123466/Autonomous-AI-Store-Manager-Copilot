@@ -71,9 +71,10 @@ describe("Audit Logs, MCP Governance & User Management", () => {
     });
 
     renderApp(["/audit-logs"], MANAGER_USER);
-    expect(await screen.findByText("auth.login_success")).toBeInTheDocument();
+    expect(await screen.findByText("User signed in")).toBeInTheDocument();
+    expect(screen.getByText("auth.login_success")).toBeInTheDocument();
     // BUG-007: occurred_at renders formatted timestamp rather than blank cell
-    const row = screen.getByText("auth.login_success").closest("tr");
+    const row = screen.getByText("User signed in").closest("tr");
     expect(row).not.toBeNull();
     const firstCellText = row?.querySelector("td")?.textContent?.trim() ?? "";
     expect(firstCellText).not.toBe("");

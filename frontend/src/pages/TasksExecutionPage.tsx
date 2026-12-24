@@ -3,17 +3,33 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Pause, Play, RefreshCw } from "lucide-react";
 import * as execApi from "../api/executions";
 import { ApiError } from "../api/client";
+import { Button } from "../components/common/Button";
 import { ConfirmModal } from "../components/common/ConfirmModal";
 import { EmptyState } from "../components/common/EmptyState";
 import { ErrorBanner } from "../components/common/ErrorBanner";
-import { StatusBadge } from "../components/common/StatusBadge";
+import { StatusBadge, inferBadgeTone } from "../components/common/StatusBadge";
 import { useStore } from "../context/StoreContext";
+import { useToast } from "../context/ToastContext";
+import {
+  formatActivityLabel,
+  formatAlertMessage,
+  formatClassification,
+  formatComplaintTitle,
+  formatDateTime,
+  formatExecutionReason,
+  formatNotificationType,
+  formatQueueLabel,
+  formatRecipientType,
+  formatStatusLabel,
+  formatTaskRefLabel,
+} from "../utils/displayLabels";
 
 type TabKey = "jobs" | "tasks" | "tickets" | "notifications";
 
 export function TasksExecutionPage() {
   const { activeStoreId } = useStore();
   const queryClient = useQueryClient();
+  const toast = useToast();
   const [tab, setTab] = useState<TabKey>("jobs");
   const [scanMessage, setScanMessage] = useState<string | null>(null);
   const [reconcileModal, setReconcileModal] = useState<{
@@ -59,16 +75,23 @@ export function TasksExecutionPage() {
     mutationFn: () => execApi.triggerExecutionScan(activeStoreId!),
     onSuccess: (res) => {
       setActionError(null);
-      setScanMessage(
+      const msg =
         res.status === "skipped_paused"
-          ? "Scan skipped: autonomous execution is currently paused for this store."
-          : `Scan ${res.status}: ${res.jobs_enqueued} enqueued, ${res.jobs_deduplicated} deduplicated.`
-      );
+          ? "Check skipped: automatic task handling is currently paused for this store."
+          : res.jobs_enqueued > 0
+            ? `Task scan queued ${res.jobs_enqueued} task(s) for background execution (${res.jobs_deduplicated} already in progress).`
+            : `Task scan complete: no new tasks queued (${res.jobs_deduplicated} already in progress).`;
+      setScanMessage(msg);
+      if (res.status !== "skipped_paused") {
+        toast.info(msg);
+      }
       queryClient.invalidateQueries({ queryKey: ["execution-jobs", activeStoreId] });
       queryClient.invalidateQueries({ queryKey: ["execution-state", activeStoreId] });
     },
     onError: (err) => {
-      setActionError(err instanceof ApiError ? err.message : "Scan failed.");
+      const msg = err instanceof ApiError ? err.message : "Scan failed.";
+      setActionError(msg);
+      toast.error(msg);
     },
   });
 
@@ -77,9 +100,20 @@ export function TasksExecutionPage() {
       action === "pause"
         ? execApi.pauseExecution(activeStoreId!, reason || undefined)
         : execApi.resumeExecution(activeStoreId!, reason || undefined),
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       setPauseModal(null);
       queryClient.invalidateQueries({ queryKey: ["execution-state", activeStoreId] });
+      toast.success(
+        variables.action === "pause"
+          ? "Automatic task handling paused."
+          : "Automatic task handling resumed."
+      );
+    },
+    onError: (err) => {
+      setPauseModal(null);
+      const msg = err instanceof ApiError ? err.message : "Failed to update task handling state.";
+      setActionError(msg);
+      toast.error(msg);
     },
   });
 
@@ -101,10 +135,13 @@ export function TasksExecutionPage() {
       setActionError(null);
       setReconcileModal(null);
       queryClient.invalidateQueries({ queryKey: ["execution-jobs", activeStoreId] });
+      toast.success("Task outcome saved.");
     },
     onError: (err) => {
       setReconcileModal(null);
-      setActionError(err instanceof ApiError ? err.message : "Reconciliation failed.");
+      const msg = err instanceof ApiError ? err.message : "Reconciliation failed.";
+      setActionError(msg);
+      toast.error(msg);
     },
   });
 
@@ -118,19 +155,22 @@ export function TasksExecutionPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">Tasks & Autonomous Execution</h1>
-          <p className="text-sm text-slate-500">
-            Track AUT-11, AUT-12, AUT-13, AUT-22, and AUT-30 jobs, operational tasks, tickets, and notifications.
+          <h1 className="page-title">Tasks &amp; Progress</h1>
+          <p className="page-subtitle">
+            Track automated tasks, store tasks, maintenance requests, and alerts.
           </p>
         </div>
 
         <div className="flex items-center gap-2">
-          <StatusBadge label={`Execution: ${execStatus}`} tone={execStatus === "active" ? "green" : "amber"} />
+          <StatusBadge
+            label={`Automatic handling: ${formatStatusLabel(execStatus)}`}
+            tone={execStatus === "active" ? "green" : "amber"}
+          />
           {execStatus === "active" ? (
             <button
               type="button"
               onClick={() => setPauseModal("pause")}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-2 text-xs font-semibold text-white hover:bg-amber-700"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-amber-700"
             >
               <Pause className="h-3.5 w-3.5" />
               Pause
@@ -139,29 +179,32 @@ export function TasksExecutionPage() {
             <button
               type="button"
               onClick={() => setPauseModal("resume")}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-sm font-medium text-white hover:bg-emerald-700"
             >
               <Play className="h-3.5 w-3.5" />
               Resume
             </button>
           )}
-          <button
-            type="button"
-            disabled={scanMutation.isPending}
-            onClick={() => scanMutation.mutate()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+          <Button
+            variant="primary"
+            loading={scanMutation.isPending}
+            loadingText="Checking tasks..."
+            icon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+            onClick={() => {
+              if (scanMutation.isPending) return;
+              scanMutation.mutate();
+            }}
           >
-            <RefreshCw className="h-3.5 w-3.5" />
-            Trigger Scan
-          </button>
+            Check for New Tasks
+          </Button>
         </div>
       </div>
 
       {execStatus === "paused" && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-          Autonomous execution is paused for this store
-          {stateQuery.data?.reason ? ` (${stateQuery.data.reason})` : ""}. New scans will return{" "}
-          <code>skipped_paused</code>.
+          Automatic task handling is paused for this store
+          {stateQuery.data?.reason ? ` (${stateQuery.data.reason})` : ""}. New checks will be
+          skipped until resumed.
         </div>
       )}
 
@@ -173,13 +216,18 @@ export function TasksExecutionPage() {
 
       {actionError && <ErrorBanner message={actionError} />}
 
-      <div className="flex gap-2 border-b border-slate-200">
+      <p className="text-sm text-slate-600">
+        Routine tasks can be handled automatically. Purchases, stock transfers and other actions
+        requiring manager approval will wait for your approval before proceeding.
+      </p>
+
+      <div className="flex flex-wrap gap-2 border-b border-slate-200">
         {(
           [
-            ["jobs", "Execution Jobs"],
-            ["tasks", "Operational Tasks"],
-            ["tickets", "Service Tickets"],
-            ["notifications", "Notifications"],
+            ["jobs", "Task Progress"],
+            ["tasks", "Store Tasks"],
+            ["tickets", "Maintenance & Issue Requests"],
+            ["notifications", "Alerts"],
           ] as [TabKey, string][]
         ).map(([key, label]) => (
           <button
@@ -216,18 +264,13 @@ export function TasksExecutionPage() {
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-semibold text-indigo-600">
-                      {job.activity_code} ({job.classification})
+                      {formatActivityLabel(job.activity_code)} ({formatClassification(job.classification)})
                     </span>
-                    <StatusBadge label={job.status} />
-                    <span className="font-mono text-[11px] text-slate-400">
-                      #{job.id.slice(0, 8)}
-                    </span>
-                    {targetRef && (
-                      <span className="truncate text-[11px] text-slate-500">
-                        Target: {targetRef.slice(0, 18)}
-                      </span>
-                    )}
-                    <span className="text-[11px] text-slate-400">{createdLabel}</span>
+                    <StatusBadge
+                      label={formatStatusLabel(job.status)}
+                      tone={inferBadgeTone(job.status)}
+                    />
+                    <span className="meta-text tabular-nums">{createdLabel}</span>
                   </div>
                   {job.status === "reconciliation_required" && (
                     <div className="flex gap-2">
@@ -253,18 +296,44 @@ export function TasksExecutionPage() {
                   )}
                 </div>
                 {job.error_summary && (
-                  <p className="mt-2 text-xs text-rose-700">{job.error_summary}</p>
+                  <p className="mt-2 text-xs text-slate-700">
+                    {formatExecutionReason(job.error_summary)}
+                  </p>
                 )}
-                {job.verification_evidence_json && (
-                  <pre className="mt-2 max-h-32 overflow-auto rounded-lg bg-slate-50 p-2.5 text-xs text-slate-700">
-                    {JSON.stringify(job.verification_evidence_json, null, 2)}
-                  </pre>
-                )}
+                <details className="mt-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-600">
+                  <summary className="cursor-pointer select-none font-medium text-slate-500 hover:text-slate-700">
+                    Technical details
+                  </summary>
+                  <div className="mt-1.5 space-y-1 text-xs text-slate-500">
+                    <div>
+                      Job: <span className="font-mono">#{job.id.slice(0, 8)}</span>
+                      {" • "}Activity: {job.activity_code}
+                      {targetRef ? (
+                        <>
+                          {" • "}Target: <span className="font-mono">{targetRef}</span>
+                        </>
+                      ) : null}
+                    </div>
+                    {job.error_summary && job.error_summary !== formatExecutionReason(job.error_summary) && (
+                      <div>
+                        Reason code: <span className="font-mono">{job.error_summary}</span>
+                      </div>
+                    )}
+                    {job.verification_evidence_json && (
+                      <pre className="mt-1 max-h-32 overflow-auto rounded bg-white p-2 text-xs text-slate-700">
+                        {JSON.stringify(job.verification_evidence_json, null, 2)}
+                      </pre>
+                    )}
+                  </div>
+                </details>
               </div>
               );
             })
           ) : (
-            <EmptyState title="No execution jobs" description="No autonomous execution jobs found." />
+            <EmptyState
+              title="No automated tasks"
+              description="No automated task progress records found."
+            />
           )}
         </div>
       )}
@@ -275,28 +344,28 @@ export function TasksExecutionPage() {
             tasksQuery.data.map((task) => (
               <div
                 key={task.id}
-                className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm"
               >
-                <div>
+                <div className="min-w-0">
                   <div className="font-medium text-slate-900">{task.title}</div>
                   <div className="text-xs text-slate-500">
                     {[
-                      task.task_ref || task.task_type,
+                      formatTaskRefLabel(task.task_ref || task.task_type),
                       `Escalation level: ${task.escalation_level}`,
-                      task.due_at ? `Due: ${task.due_at}` : null,
+                      task.due_at ? `Due: ${formatDateTime(task.due_at)}` : null,
                     ]
                       .filter(Boolean)
                       .join(" • ")}
                   </div>
                 </div>
                 <div className="flex gap-2">
-                  <StatusBadge label={task.priority} />
-                  <StatusBadge label={task.status} />
+                  <StatusBadge label={formatStatusLabel(task.priority)} tone={inferBadgeTone(task.priority)} />
+                  <StatusBadge label={formatStatusLabel(task.status)} tone={inferBadgeTone(task.status)} />
                 </div>
               </div>
             ))
           ) : (
-            <EmptyState title="No tasks" description="No operational tasks recorded." />
+            <EmptyState title="No store tasks" description="No store tasks recorded." />
           )}
         </div>
       )}
@@ -307,22 +376,27 @@ export function TasksExecutionPage() {
             ticketsQuery.data.map((ticket) => (
               <div
                 key={ticket.id}
-                className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm"
               >
-                <div>
-                  <div className="font-medium text-slate-900">{ticket.title}</div>
+                <div className="min-w-0">
+                  <div className="font-medium text-slate-900">
+                    {formatComplaintTitle(ticket.title)}
+                  </div>
                   <div className="text-xs text-slate-500">
-                    Queue: {ticket.assigned_queue ?? ticket.queue ?? "—"}
+                    Queue: {formatQueueLabel(ticket.assigned_queue ?? ticket.queue)}
                   </div>
                 </div>
                 <div className="flex gap-2">
-                  <StatusBadge label={ticket.priority} />
-                  <StatusBadge label={ticket.status} />
+                  <StatusBadge label={formatStatusLabel(ticket.priority)} tone={inferBadgeTone(ticket.priority)} />
+                  <StatusBadge label={formatStatusLabel(ticket.status)} tone={inferBadgeTone(ticket.status)} />
                 </div>
               </div>
             ))
           ) : (
-            <EmptyState title="No service tickets" description="No service tickets recorded." />
+            <EmptyState
+              title="No maintenance or issue requests"
+              description="No maintenance or issue requests recorded."
+            />
           )}
         </div>
       )}
@@ -335,28 +409,29 @@ export function TasksExecutionPage() {
                 key={notif.id}
                 className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm"
               >
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-indigo-600">
-                    {notif.notification_type} ({notif.recipient_type})
+                    {formatNotificationType(notif.notification_type)} ({formatRecipientType(notif.recipient_type)})
                   </span>
                   <span className="text-xs text-slate-500">
-                    Level {notif.escalation_level} • {notif.sent_at_sim_time}
+                    Level {notif.escalation_level} • {formatDateTime(notif.sent_at_sim_time)}
                   </span>
                 </div>
-                <p className="mt-1 text-slate-800">{notif.message}</p>
+                <p className="mt-1 text-slate-800">{formatAlertMessage(notif.message)}</p>
               </div>
             ))
           ) : (
-            <EmptyState title="No notifications" description="No simulated notifications sent yet." />
+            <EmptyState title="No alerts" description="No store alerts sent yet." />
           )}
         </div>
       )}
 
       <ConfirmModal
         open={pauseModal !== null}
-        title={pauseModal === "pause" ? "Pause Autonomous Execution" : "Resume Autonomous Execution"}
-        description="Optionally record a reason for this state change."
+        title={pauseModal === "pause" ? "Pause Automatic Task Handling" : "Resume Automatic Task Handling"}
+        description="Optionally record a reason for this change."
         confirmLabel={pauseModal === "pause" ? "Pause" : "Resume"}
+        loadingText={pauseModal === "pause" ? "Pausing..." : "Resuming..."}
         requireReason={false}
         maxLength={500}
         isPending={pauseMutation.isPending}
@@ -370,13 +445,14 @@ export function TasksExecutionPage() {
         open={reconcileModal !== null}
         title={
           reconcileModal?.resolution === "confirm_completed"
-            ? "Confirm Job Completed"
-            : "Mark Job Failed"
+            ? "Confirm Task Completed"
+            : "Mark Task Failed"
         }
-        description="Provide an operator note for the audit log."
-        confirmLabel="Submit Reconciliation"
+        description="Add a short note explaining this outcome for the audit log."
+        confirmLabel="Save Outcome"
+        loadingText="Saving..."
         requireReason={true}
-        reasonLabel="Operator Note"
+        reasonLabel="Manager Note"
         isPending={reconcileMutation.isPending}
         onCancel={() => setReconcileModal(null)}
         onConfirm={(note) => {

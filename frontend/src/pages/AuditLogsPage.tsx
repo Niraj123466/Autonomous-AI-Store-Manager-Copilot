@@ -3,9 +3,14 @@ import { useQuery } from "@tanstack/react-query";
 import * as auditApi from "../api/audit";
 import { EmptyState } from "../components/common/EmptyState";
 import { ErrorBanner } from "../components/common/ErrorBanner";
-import { StatusBadge } from "../components/common/StatusBadge";
+import { StatusBadge, inferBadgeTone } from "../components/common/StatusBadge";
 import { useAuth } from "../context/AuthContext";
 import { useStore } from "../context/StoreContext";
+import {
+  formatAuditEventLabel,
+  formatStatusLabel,
+  formatVisibilityScope,
+} from "../utils/displayLabels";
 
 const PAGE_SIZE = 25;
 
@@ -37,11 +42,11 @@ export function AuditLogsPage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">Audit Logs</h1>
-          <p className="text-sm text-slate-500">
+          <h1 className="page-title">Audit Logs</h1>
+          <p className="page-subtitle">
             {isAdmin
-              ? "Organization-wide audit trail across all events and stores."
-              : "Store-policy-permitted audit events for your assigned store."}
+              ? "Record of all system and user activity across your stores."
+              : "Record of recent activity for your store."}
           </p>
         </div>
 
@@ -66,13 +71,13 @@ export function AuditLogsPage() {
           )}
           <input
             type="text"
-            aria-label="Filter by event type"
+            aria-label="Filter activity"
             value={eventType}
             onChange={(e) => {
               setOffset(0);
               setEventType(e.target.value);
             }}
-            placeholder="Filter event type..."
+            placeholder="Filter activity..."
             className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
           />
         </div>
@@ -82,22 +87,25 @@ export function AuditLogsPage() {
         <ErrorBanner message="Failed to load audit logs." onRetry={() => logsQuery.refetch()} />
       )}
 
-      <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
+      <div
+        className={`overflow-x-auto rounded-xl border border-slate-200 bg-white transition-opacity ${logsQuery.isFetching ? "opacity-75" : ""}`}
+        aria-busy={logsQuery.isFetching || undefined}
+      >
         {items.length ? (
           <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
-            <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+            <thead className="bg-slate-50 text-xs font-semibold tracking-wide text-slate-600">
               <tr>
-                <th className="px-4 py-3">Timestamp</th>
-                <th className="px-4 py-3">Event Type</th>
-                <th className="px-4 py-3">Outcome</th>
-                <th className="px-4 py-3">Actor Role</th>
-                <th className="px-4 py-3">Scope</th>
+                <th className="whitespace-nowrap px-4 py-3">Date &amp; Time</th>
+                <th className="whitespace-nowrap px-4 py-3">Activity</th>
+                <th className="whitespace-nowrap px-4 py-3">Result</th>
+                <th className="whitespace-nowrap px-4 py-3">Performed By</th>
+                <th className="whitespace-nowrap px-4 py-3">Access</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
               {items.map((log) => (
                 <tr key={log.id} className="hover:bg-slate-50">
-                  <td className="px-4 py-3 text-xs text-slate-500">
+                  <td className="px-4 py-3 text-[13px] tabular-nums text-slate-600">
                     {(() => {
                       const raw = log.occurred_at ?? log.created_at ?? "";
                       if (!raw) return "—";
@@ -105,12 +113,27 @@ export function AuditLogsPage() {
                       return Number.isNaN(parsed.getTime()) ? raw : parsed.toLocaleString();
                     })()}
                   </td>
-                  <td className="px-4 py-3 font-medium text-slate-900">{log.event_type}</td>
-                  <td className="px-4 py-3">
-                    <StatusBadge label={log.outcome} />
+                  <td className="px-4 py-3 text-slate-900">
+                    <div className="font-medium">{formatAuditEventLabel(log.event_type)}</div>
+                    <details className="mt-0.5 text-xs text-slate-500">
+                      <summary className="cursor-pointer select-none hover:text-slate-700">
+                        Technical details
+                      </summary>
+                      <div className="mt-0.5 font-mono text-xs text-slate-500">
+                        {log.event_type}
+                      </div>
+                    </details>
                   </td>
-                  <td className="px-4 py-3 text-xs text-slate-600">{log.actor_role ?? "system"}</td>
-                  <td className="px-4 py-3 text-xs text-slate-500">{log.visibility_scope}</td>
+                  <td className="px-4 py-3">
+                    <StatusBadge
+                      label={formatStatusLabel(log.outcome)}
+                      tone={inferBadgeTone(log.outcome)}
+                    />
+                  </td>
+                  <td className="px-4 py-3 text-xs text-slate-600">{log.actor_role ?? "System"}</td>
+                  <td className="px-4 py-3 text-[13px] tabular-nums text-slate-600">
+                    {formatVisibilityScope(log.visibility_scope)}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -125,17 +148,22 @@ export function AuditLogsPage() {
       <div className="flex items-center justify-between">
         <button
           type="button"
-          disabled={offset === 0}
+          disabled={offset === 0 || logsQuery.isFetching}
           onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
-          className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 disabled:opacity-50"
+          className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
         >
           Previous
         </button>
+        {logsQuery.isFetching && (
+          <span className="meta-text" role="status" aria-live="polite">
+            Updating logs...
+          </span>
+        )}
         <button
           type="button"
-          disabled={items.length < PAGE_SIZE}
+          disabled={items.length < PAGE_SIZE || logsQuery.isFetching}
           onClick={() => setOffset((o) => o + PAGE_SIZE)}
-          className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 disabled:opacity-50"
+          className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
         >
           Next
         </button>

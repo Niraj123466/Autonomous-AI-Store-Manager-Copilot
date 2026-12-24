@@ -6,6 +6,7 @@ import { vi } from "vitest";
 import { setStoredTokens } from "../src/api/client";
 import { AuthProvider } from "../src/context/AuthContext";
 import { StoreProvider } from "../src/context/StoreContext";
+import { ToastProvider } from "../src/context/ToastContext";
 import { AppRoutes } from "../src/App";
 import type { StoreDetail, UserSummary } from "../src/types/api";
 
@@ -78,11 +79,13 @@ export function renderApp(
   function Wrapper({ children }: { children: ReactNode }) {
     return (
       <QueryClientProvider client={queryClient}>
-        <MemoryRouter initialEntries={initialEntries}>
-          <AuthProvider>
-            <StoreProvider>{children}</StoreProvider>
-          </AuthProvider>
-        </MemoryRouter>
+        <ToastProvider>
+          <MemoryRouter initialEntries={initialEntries}>
+            <AuthProvider>
+              <StoreProvider>{children}</StoreProvider>
+            </AuthProvider>
+          </MemoryRouter>
+        </ToastProvider>
       </QueryClientProvider>
     );
   }

@@ -3,12 +3,15 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import * as mcpApi from "../api/mcp";
 import { ApiError } from "../api/client";
+import { Button } from "../components/common/Button";
 import { EmptyState } from "../components/common/EmptyState";
 import { ErrorBanner } from "../components/common/ErrorBanner";
 import { StatusBadge } from "../components/common/StatusBadge";
+import { useToast } from "../context/ToastContext";
 
 export function McpGovernancePage() {
   const queryClient = useQueryClient();
+  const toast = useToast();
   const [name, setName] = useState("");
   const [endpointUrl, setEndpointUrl] = useState("");
   const [authType, setAuthType] = useState<"none" | "bearer">("none");
@@ -46,8 +49,13 @@ export function McpGovernancePage() {
       setSecretValue("");
       setError(null);
       queryClient.invalidateQueries({ queryKey: ["mcp-servers"] });
+      toast.success("MCP server registered successfully.");
     },
-    onError: (err) => setError(err instanceof ApiError ? err.message : "Failed to register server."),
+    onError: (err) => {
+      const msg = err instanceof ApiError ? err.message : "Failed to register server.";
+      setError(msg);
+      toast.error(msg);
+    },
   });
 
   const serverActionMutation = useMutation({
@@ -62,12 +70,22 @@ export function McpGovernancePage() {
       if (action === "discover") return mcpApi.discoverTools(serverId);
       return mcpApi.deleteServer(serverId);
     },
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       setError(null);
       queryClient.invalidateQueries({ queryKey: ["mcp-servers"] });
       queryClient.invalidateQueries({ queryKey: ["mcp-tools"] });
+      const labels = {
+        validate: "Server connection validated.",
+        discover: "Tool discovery completed.",
+        delete: "Server removed.",
+      };
+      toast.success(labels[variables.action]);
     },
-    onError: (err) => setError(err instanceof ApiError ? err.message : "Server action failed."),
+    onError: (err) => {
+      const msg = err instanceof ApiError ? err.message : "Server action failed.";
+      setError(msg);
+      toast.error(msg);
+    },
   });
 
   const toolActionMutation = useMutation({
@@ -87,11 +105,22 @@ export function McpGovernancePage() {
       if (action === "activate") return mcpApi.activateTool(toolId);
       return mcpApi.deactivateTool(toolId);
     },
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
       setError(null);
       queryClient.invalidateQueries({ queryKey: ["mcp-tools"] });
+      const labels = {
+        approve: "Tool approved.",
+        reject: "Tool rejected.",
+        activate: "Tool activated and available to Copilot.",
+        deactivate: "Tool deactivated.",
+      };
+      toast.success(labels[variables.action]);
     },
-    onError: (err) => setError(err instanceof ApiError ? err.message : "Tool action failed."),
+    onError: (err) => {
+      const msg = err instanceof ApiError ? err.message : "Tool action failed.";
+      setError(msg);
+      toast.error(msg);
+    },
   });
 
   const syncMutation = useMutation({
@@ -100,12 +129,17 @@ export function McpGovernancePage() {
       setError(null);
       queryClient.invalidateQueries({ queryKey: ["mcp-servers"] });
       queryClient.invalidateQueries({ queryKey: ["mcp-tools"] });
+      toast.success("MCP configuration synced.");
     },
-    onError: (err) => setError(err instanceof ApiError ? err.message : "Failed to sync MCP config."),
+    onError: (err) => {
+      const msg = err instanceof ApiError ? err.message : "Failed to sync MCP config.";
+      setError(msg);
+    },
   });
 
   function handleRegister(e: FormEvent) {
     e.preventDefault();
+    if (createMutation.isPending) return;
     createMutation.mutate();
   }
 
@@ -113,21 +147,24 @@ export function McpGovernancePage() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold text-slate-900">MCP Server & Tool Governance</h1>
-          <p className="text-sm text-slate-500">
-            Register Streamable HTTP MCP servers, discover tools, and govern approvals/activation.
+          <h1 className="page-title">Connected Systems (MCP)</h1>
+          <p className="page-subtitle">
+            Connect external MCP servers, review available actions, and control which ones are approved for store use.
           </p>
         </div>
 
-        <button
-          type="button"
-          disabled={syncMutation.isPending}
-          onClick={() => syncMutation.mutate()}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+        <Button
+          variant="secondary"
+          loading={syncMutation.isPending}
+          loadingText="Syncing..."
+          icon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+          onClick={() => {
+            if (syncMutation.isPending) return;
+            syncMutation.mutate();
+          }}
         >
-          <RefreshCw className="h-3.5 w-3.5" />
           Sync Config
-        </button>
+        </Button>
       </div>
 
       {error && <ErrorBanner message={error} />}
@@ -162,13 +199,13 @@ export function McpGovernancePage() {
           <option value="none">No Auth</option>
           <option value="bearer">Bearer Token</option>
         </select>
-        <button
+        <Button
           type="submit"
-          disabled={createMutation.isPending}
-          className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
+          loading={createMutation.isPending}
+          loadingText="Registering..."
         >
           Register Server
-        </button>
+        </Button>
         {authType === "bearer" && (
           <input
             type="password"
@@ -183,7 +220,7 @@ export function McpGovernancePage() {
 
       {/* Registered Servers */}
       <div className="space-y-3">
-        <h2 className="text-base font-semibold text-slate-900">Registered Servers</h2>
+        <h2 className="section-title">Registered Servers</h2>
         {serversQuery.data?.length ? (
           serversQuery.data.map((srv) => (
             <div
@@ -192,7 +229,7 @@ export function McpGovernancePage() {
             >
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="text-sm font-semibold text-slate-900">{srv.name}</span>
+                  <span className="card-title">{srv.name}</span>
                   <StatusBadge label={srv.health_status} />
                   <StatusBadge label={srv.is_active ? "active" : "inactive"} />
                 </div>
@@ -202,27 +239,66 @@ export function McpGovernancePage() {
                 </div>
               </div>
               <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => serverActionMutation.mutate({ serverId: srv.id, action: "validate" })}
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={
+                    serverActionMutation.isPending &&
+                    serverActionMutation.variables?.serverId === srv.id &&
+                    serverActionMutation.variables?.action === "validate"
+                  }
+                  loadingText="Validating..."
+                  disabled={
+                    serverActionMutation.isPending &&
+                    serverActionMutation.variables?.serverId === srv.id
+                  }
+                  onClick={() => {
+                    if (serverActionMutation.isPending) return;
+                    serverActionMutation.mutate({ serverId: srv.id, action: "validate" });
+                  }}
                 >
                   Validate
-                </button>
-                <button
-                  type="button"
-                  onClick={() => serverActionMutation.mutate({ serverId: srv.id, action: "discover" })}
-                  className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
+                </Button>
+                <Button
+                  variant="primary"
+                  size="sm"
+                  loading={
+                    serverActionMutation.isPending &&
+                    serverActionMutation.variables?.serverId === srv.id &&
+                    serverActionMutation.variables?.action === "discover"
+                  }
+                  loadingText="Discovering..."
+                  disabled={
+                    serverActionMutation.isPending &&
+                    serverActionMutation.variables?.serverId === srv.id
+                  }
+                  onClick={() => {
+                    if (serverActionMutation.isPending) return;
+                    serverActionMutation.mutate({ serverId: srv.id, action: "discover" });
+                  }}
                 >
                   Discover Tools
-                </button>
-                <button
-                  type="button"
-                  onClick={() => serverActionMutation.mutate({ serverId: srv.id, action: "delete" })}
-                  className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50"
+                </Button>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  loading={
+                    serverActionMutation.isPending &&
+                    serverActionMutation.variables?.serverId === srv.id &&
+                    serverActionMutation.variables?.action === "delete"
+                  }
+                  loadingText="Removing..."
+                  disabled={
+                    serverActionMutation.isPending &&
+                    serverActionMutation.variables?.serverId === srv.id
+                  }
+                  onClick={() => {
+                    if (serverActionMutation.isPending) return;
+                    serverActionMutation.mutate({ serverId: srv.id, action: "delete" });
+                  }}
                 >
                   Remove
-                </button>
+                </Button>
               </div>
             </div>
           ))
@@ -233,7 +309,7 @@ export function McpGovernancePage() {
 
       {/* Discovered Tools */}
       <div className="space-y-3">
-        <h2 className="text-base font-semibold text-slate-900">Discovered Tools</h2>
+        <h2 className="section-title">Discovered Tools</h2>
         {toolsQuery.data?.length ? (
           toolsQuery.data.map((tool) => (
             <div
@@ -242,7 +318,7 @@ export function McpGovernancePage() {
             >
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="text-sm font-semibold text-slate-900">{tool.name}</span>
+                  <span className="card-title">{tool.name}</span>
                   <StatusBadge label={tool.effective_classification} />
                   <StatusBadge label={tool.approval_status} />
                   <StatusBadge label={tool.is_active ? "active" : "inactive"} />
@@ -254,39 +330,83 @@ export function McpGovernancePage() {
               <div className="flex gap-2">
                 {tool.approval_status === "pending_approval" && (
                   <>
-                    <button
-                      type="button"
-                      onClick={() => toolActionMutation.mutate({ toolId: tool.id, action: "approve" })}
-                      className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                    <Button
+                      variant="success"
+                      size="sm"
+                      loading={
+                        toolActionMutation.isPending &&
+                        toolActionMutation.variables?.toolId === tool.id &&
+                        toolActionMutation.variables?.action === "approve"
+                      }
+                      loadingText="Approving..."
+                      disabled={
+                        toolActionMutation.isPending &&
+                        toolActionMutation.variables?.toolId === tool.id
+                      }
+                      onClick={() => {
+                        if (toolActionMutation.isPending) return;
+                        toolActionMutation.mutate({ toolId: tool.id, action: "approve" });
+                      }}
                     >
                       Approve
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => toolActionMutation.mutate({ toolId: tool.id, action: "reject" })}
-                      className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+                    </Button>
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      loading={
+                        toolActionMutation.isPending &&
+                        toolActionMutation.variables?.toolId === tool.id &&
+                        toolActionMutation.variables?.action === "reject"
+                      }
+                      loadingText="Rejecting..."
+                      disabled={
+                        toolActionMutation.isPending &&
+                        toolActionMutation.variables?.toolId === tool.id
+                      }
+                      onClick={() => {
+                        if (toolActionMutation.isPending) return;
+                        toolActionMutation.mutate({ toolId: tool.id, action: "reject" });
+                      }}
                     >
                       Reject
-                    </button>
+                    </Button>
                   </>
                 )}
                 {tool.approval_status === "approved" && !tool.is_active && (
-                  <button
-                    type="button"
-                    onClick={() => toolActionMutation.mutate({ toolId: tool.id, action: "activate" })}
-                    className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    loading={
+                      toolActionMutation.isPending &&
+                      toolActionMutation.variables?.toolId === tool.id &&
+                      toolActionMutation.variables?.action === "activate"
+                    }
+                    loadingText="Activating..."
+                    onClick={() => {
+                      if (toolActionMutation.isPending) return;
+                      toolActionMutation.mutate({ toolId: tool.id, action: "activate" });
+                    }}
                   >
                     Activate
-                  </button>
+                  </Button>
                 )}
                 {tool.is_active && (
-                  <button
-                    type="button"
-                    onClick={() => toolActionMutation.mutate({ toolId: tool.id, action: "deactivate" })}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    loading={
+                      toolActionMutation.isPending &&
+                      toolActionMutation.variables?.toolId === tool.id &&
+                      toolActionMutation.variables?.action === "deactivate"
+                    }
+                    loadingText="Deactivating..."
+                    onClick={() => {
+                      if (toolActionMutation.isPending) return;
+                      toolActionMutation.mutate({ toolId: tool.id, action: "deactivate" });
+                    }}
                   >
                     Deactivate
-                  </button>
+                  </Button>
                 )}
               </div>
             </div>

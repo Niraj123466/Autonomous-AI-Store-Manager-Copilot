@@ -44,7 +44,7 @@ describe("QA Fix Batch 5C Regressions (UI-014 through UI-020)", () => {
 
     const user = userEvent.setup();
     renderApp(["/monitoring"], MANAGER_USER);
-    expect(await screen.findByText(/MON-01, 05, 07, 09, and 10/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Automatic Store Monitoring/i)).toBeInTheDocument();
 
     const card = screen.getByRole("button", { name: /Understaffed cashier shift/i });
     expect(card).toHaveAttribute("tabindex", "0");

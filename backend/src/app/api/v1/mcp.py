@@ -58,9 +58,11 @@ def register_mcp_server(
         actor_role=ctx.role,
         payload=payload,
     )
-    db.commit()
+    db.flush()
     db.refresh(server)
-    return service.to_read_schema(server)
+    result = service.to_read_schema(server)
+    db.commit()
+    return result
 
 
 @router.get("/servers", response_model=list[MCPServerRead])
@@ -113,9 +115,11 @@ def update_mcp_server(
         actor_role=ctx.role,
         payload=payload,
     )
-    db.commit()
+    db.flush()
     db.refresh(server)
-    return service.to_read_schema(server)
+    result = service.to_read_schema(server)
+    db.commit()
+    return result
 
 
 @router.delete("/servers/{server_id}", response_model=MCPServerDeleteResponse)
@@ -258,9 +262,11 @@ def approve_mcp_tool(
         actor_role=ctx.role,
         payload=payload,
     )
-    db.commit()
+    db.flush()
     db.refresh(tool)
-    return MCPToolRead.model_validate(tool)
+    result = MCPToolRead.model_validate(tool)
+    db.commit()
+    return result
 
 
 @router.post("/tools/{tool_id}/reject", response_model=MCPToolRead)
@@ -279,9 +285,11 @@ def reject_mcp_tool(
         actor_role=ctx.role,
         payload=payload,
     )
-    db.commit()
+    db.flush()
     db.refresh(tool)
-    return MCPToolRead.model_validate(tool)
+    result = MCPToolRead.model_validate(tool)
+    db.commit()
+    return result
 
 
 @router.patch("/tools/{tool_id}/classification", response_model=MCPToolRead)
@@ -300,9 +308,11 @@ def update_mcp_tool_classification(
         actor_role=ctx.role,
         payload=payload,
     )
-    db.commit()
+    db.flush()
     db.refresh(tool)
-    return MCPToolRead.model_validate(tool)
+    result = MCPToolRead.model_validate(tool)
+    db.commit()
+    return result
 
 
 @router.post("/tools/{tool_id}/activate", response_model=MCPToolRead)
@@ -319,9 +329,11 @@ def activate_mcp_tool(
         actor_user_id=ctx.user_id,
         actor_role=ctx.role,
     )
-    db.commit()
+    db.flush()
     db.refresh(tool)
-    return MCPToolRead.model_validate(tool)
+    result = MCPToolRead.model_validate(tool)
+    db.commit()
+    return result
 
 
 @router.post("/tools/{tool_id}/deactivate", response_model=MCPToolRead)
@@ -338,7 +350,9 @@ def deactivate_mcp_tool(
         actor_user_id=ctx.user_id,
         actor_role=ctx.role,
     )
-    db.commit()
+    db.flush()
     db.refresh(tool)
-    return MCPToolRead.model_validate(tool)
+    result = MCPToolRead.model_validate(tool)
+    db.commit()
+    return result
 

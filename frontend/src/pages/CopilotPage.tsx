@@ -3,13 +3,15 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, Plus, Send, Trash2 } from "lucide-react";
 import * as copilotApi from "../api/copilot";
 import { ApiError } from "../api/client";
+import { Button } from "../components/common/Button";
 import { ConfirmModal } from "../components/common/ConfirmModal";
 import { EmptyState } from "../components/common/EmptyState";
 import { ErrorBanner } from "../components/common/ErrorBanner";
 import { SafeMarkdown } from "../components/common/SafeMarkdown";
-import { StatusBadge } from "../components/common/StatusBadge";
+import { StatusBadge, inferBadgeTone } from "../components/common/StatusBadge";
 import { useAuth } from "../context/AuthContext";
 import { useStore } from "../context/StoreContext";
+import { formatDateTime, formatStatusLabel, formatToolLabel } from "../utils/displayLabels";
 
 const _RAW_DB_ERROR_PATTERN =
   /integrityerror|psycopg|checkviolation|violates check constraint|detail:\s*failing row|sqlalchemy/i;
@@ -133,7 +135,7 @@ export function CopilotPage() {
       {/* Conversation List */}
       <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white p-4">
         <div className="flex items-center justify-between">
-          <h1 className="text-sm font-semibold text-slate-900">Conversations</h1>
+          <h1 className="card-title">Conversations</h1>
         </div>
 
         <form
@@ -150,14 +152,13 @@ export function CopilotPage() {
             placeholder="New conversation title..."
             className="min-w-0 flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
           />
-          <button
+          <Button
             type="submit"
-            disabled={createMutation.isPending}
+            size="sm"
+            loading={createMutation.isPending}
             aria-label="New Conversation"
-            className="inline-flex items-center rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700"
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </button>
+            icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+          />
         </form>
 
         <div className="mt-4 min-h-0 flex-1 space-y-1.5 overflow-y-auto">
@@ -198,7 +199,7 @@ export function CopilotPage() {
           <div className="flex flex-1 items-center justify-center p-6">
             <EmptyState
               title="Select or start a conversation"
-              description="Ask the AI Store Operations Copilot about sales, inventory, shifts, or propose store actions."
+              description="Ask your Store Assistant about sales, stock levels, staff shifts, or request a store action."
             />
           </div>
         ) : (
@@ -235,7 +236,8 @@ export function CopilotPage() {
                 const renderProposalCard = (prop: (typeof proposals)[number]) => {
                   const isOwner = prop.proposed_by_user_id === user?.id;
                   const canReject = isOwner || user?.role === "Administrator";
-                  const toolLabel = prop.tool_identifier ?? prop.tool_name ?? "Action";
+                  const rawToolId = prop.tool_identifier ?? prop.tool_name;
+                  const toolLabel = formatToolLabel(rawToolId);
                   return (
                     <div
                       key={prop.id}
@@ -244,62 +246,106 @@ export function CopilotPage() {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="text-sm font-semibold text-slate-900">
-                          Action Proposal: {toolLabel}
+                          Proposed Action: {toolLabel}
                         </div>
-                        <StatusBadge label={prop.status} />
+                        <StatusBadge
+                          label={formatStatusLabel(prop.status)}
+                          tone={inferBadgeTone(prop.status)}
+                        />
                       </div>
-                      <p className="mt-1 text-xs text-slate-700">{prop.impact_summary}</p>
-                      <div className="mt-1 text-[11px] text-slate-500">
-                        Requires H-Approval: {prop.requires_h_approval ? "Yes" : "No"} • Expires:{" "}
-                        {prop.expires_at}
+                      <p className="mt-1 text-sm text-slate-700">{prop.impact_summary}</p>
+                      <div className="mt-1 text-xs text-slate-500">
+                        Needs Manager Approval: {prop.requires_h_approval ? "Yes" : "No"} • Expires:{" "}
+                        {formatDateTime(prop.expires_at)}
                       </div>
+                      <p className="mt-1 text-xs text-slate-600">
+                        {prop.requires_h_approval
+                          ? "Submitting sends this request to the Approvals page. It will not run until a manager formally approves it."
+                          : "Confirming starts this routine action right away within store rules."}
+                      </p>
                       {prop.decision_reason && (
-                        <div className="mt-1 text-[11px] text-slate-600">
+                        <div className="mt-1 text-xs text-slate-600">
                           Note: {formatProposalNote(prop.decision_reason)}
                         </div>
+                      )}
+                      {rawToolId && (
+                        <details className="mt-2 rounded-lg border border-amber-200/80 bg-white/70 px-2.5 py-1 text-xs text-slate-600">
+                          <summary className="cursor-pointer select-none font-medium text-slate-500 hover:text-slate-700">
+                            Technical details
+                          </summary>
+                          <div className="mt-1 font-mono text-xs text-slate-500">
+                            Action ID: {rawToolId}
+                          </div>
+                        </details>
                       )}
 
                       {prop.status === "pending_confirmation" && (
                         <div className="mt-3 flex gap-2">
                           {isOwner && (
-                            <button
-                              type="button"
-                              disabled={proposalMutation.isPending}
-                              onClick={() =>
-                                proposalMutation.mutate({ proposalId: prop.id, action: "confirm" })
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              loading={
+                                proposalMutation.isPending &&
+                                proposalMutation.variables?.proposalId === prop.id &&
+                                proposalMutation.variables?.action === "confirm"
                               }
-                              className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                              loadingText={prop.requires_h_approval ? "Submitting..." : "Confirming..."}
+                              disabled={
+                                proposalMutation.isPending &&
+                                proposalMutation.variables?.proposalId === prop.id
+                              }
+                              onClick={() => {
+                                if (proposalMutation.isPending) return;
+                                proposalMutation.mutate({ proposalId: prop.id, action: "confirm" });
+                              }}
                             >
-                              Confirm Action
-                            </button>
+                              {prop.requires_h_approval ? "Submit for Approval" : "Confirm Action"}
+                            </Button>
                           )}
                           {canReject && (
-                            <button
-                              type="button"
-                              disabled={proposalMutation.isPending}
-                              onClick={() =>
-                                proposalMutation.mutate({ proposalId: prop.id, action: "reject" })
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              loading={
+                                proposalMutation.isPending &&
+                                proposalMutation.variables?.proposalId === prop.id &&
+                                proposalMutation.variables?.action === "reject"
                               }
-                              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                              loadingText="Rejecting..."
+                              disabled={
+                                proposalMutation.isPending &&
+                                proposalMutation.variables?.proposalId === prop.id
+                              }
+                              onClick={() => {
+                                if (proposalMutation.isPending) return;
+                                proposalMutation.mutate({ proposalId: prop.id, action: "reject" });
+                              }}
                             >
                               Reject
-                            </button>
+                            </Button>
                           )}
                         </div>
                       )}
 
                       {(prop.status === "reconciliation_required" || prop.status === "executing") && (
                         <div className="mt-3">
-                          <button
-                            type="button"
-                            disabled={proposalMutation.isPending}
-                            onClick={() =>
-                              proposalMutation.mutate({ proposalId: prop.id, action: "reconcile" })
+                          <Button
+                            variant="warning"
+                            size="sm"
+                            loading={
+                              proposalMutation.isPending &&
+                              proposalMutation.variables?.proposalId === prop.id &&
+                              proposalMutation.variables?.action === "reconcile"
                             }
-                            className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+                            loadingText="Verifying..."
+                            onClick={() => {
+                              if (proposalMutation.isPending) return;
+                              proposalMutation.mutate({ proposalId: prop.id, action: "reconcile" });
+                            }}
                           >
-                            Reconcile Outcome
-                          </button>
+                            Verify Outcome
+                          </Button>
                         </div>
                       )}
                     </div>
@@ -348,9 +394,9 @@ export function CopilotPage() {
                                   return null;
                                 }
                                 return (
-                                  <details className="mt-2 rounded-lg border border-slate-200/80 bg-white/70 px-2.5 py-1.5 text-[11px] text-slate-600">
+                                  <details className="mt-2 rounded-lg border border-slate-200/80 bg-white/70 px-2.5 py-1.5 text-xs text-slate-600">
                                     <summary className="cursor-pointer select-none font-medium text-slate-500 hover:text-slate-700">
-                                      Details
+                                      Technical details
                                     </summary>
                                     <div className="mt-1.5 space-y-1">
                                       {msg.intent && <div>Intent: {msg.intent}</div>}
@@ -358,7 +404,7 @@ export function CopilotPage() {
                                         <div>Tools: {toolsUsed.join(", ")}</div>
                                       )}
                                       {hasKpis && (
-                                        <pre className="mt-1 max-h-48 overflow-auto rounded bg-slate-50 p-1.5 text-[11px]">
+                                        <pre className="mt-1 max-h-48 overflow-auto rounded bg-slate-50 p-1.5 text-xs">
                                           {JSON.stringify(evidence!.kpis, null, 2)}
                                         </pre>
                                       )}
@@ -412,14 +458,15 @@ export function CopilotPage() {
                 maxLength={4000}
                 className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
               />
-              <button
+              <Button
                 type="submit"
-                disabled={sendMutation.isPending || !messageInput.trim()}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                loading={sendMutation.isPending}
+                loadingText="Sending..."
+                disabled={!messageInput.trim()}
+                icon={<Send className="h-4 w-4" aria-hidden="true" />}
               >
-                <Send className="h-4 w-4" />
                 Send
-              </button>
+              </Button>
             </form>
           </>
         )}
@@ -430,6 +477,7 @@ export function CopilotPage() {
         title="Delete Conversation"
         description={`Are you sure you want to delete "${deleteTarget?.title ?? ""}"? This action cannot be undone.`}
         confirmLabel="Delete"
+        loadingText="Deleting..."
         requireReason={false}
         isPending={deleteMutation.isPending}
         onCancel={() => setDeleteTarget(null)}
