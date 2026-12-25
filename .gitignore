@@ -29,3 +29,10 @@ Thumbs.db
 .vscode/
 .idea/
 
+# Personal learning, demo preparation, and reference artifacts (kept local only)
+docs/learning/
+docs/demo-preparation/
+docs/user-guide/HANDS_ON_LEARNING_PLAN.md
+docs/ai-usage-log.md
+docs/referance/
+
