@@ -8,6 +8,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.models.workflow import WorkflowExecution, WorkflowTrigger
+from app.observability.propagation import TRACE_CONTEXT_KEY
 from app.services import audit_service
 from app.services.workflow_service import (
     WorkflowConflictError,
@@ -27,6 +28,7 @@ _RESERVED_CONTEXT_KEYS = frozenset(
         "actor_user_id",
         "scope_mode",
         "security_context",
+        TRACE_CONTEXT_KEY,
     }
 )
 

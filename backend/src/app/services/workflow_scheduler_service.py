@@ -3,12 +3,14 @@
 import uuid
 from datetime import UTC, datetime, timedelta
 
+from opentelemetry import context as otel_context
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import security_context
 from app.models.store import Store
 from app.models.workflow import WorkflowTrigger
+from app.observability.telemetry import get_tracer
 from app.services import audit_service, simulated_clock_service
 from app.services.workflow_cron import next_cron_fire_time
 from app.services.workflow_service import (
@@ -60,9 +62,20 @@ class WorkflowSchedulerService:
                 db.commit()
 
             for sid in store_ids:
-                fired = self._process_store_trigger(db, trig=trig, store_id=sid, wall_now=ts)
-                if fired:
-                    fired_count += 1
+                tracer = get_tracer("app.workflow.scheduler")
+                with tracer.start_as_current_span(
+                    "workflow.trigger.scheduled",
+                    context=otel_context.Context(),
+                    attributes={
+                        "asm.trigger.id": str(trig.trigger_id),
+                        "asm.trigger.type": "schedule",
+                        "asm.trigger.clock_mode": trig.schedule_clock_mode,
+                    },
+                ) as span:
+                    fired = self._process_store_trigger(db, trig=trig, store_id=sid, wall_now=ts)
+                    span.set_attribute("asm.trigger.fired", fired)
+                    if fired:
+                        fired_count += 1
         return fired_count
 
     def _process_store_trigger(

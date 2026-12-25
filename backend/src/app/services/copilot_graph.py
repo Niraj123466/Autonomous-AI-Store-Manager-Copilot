@@ -1,6 +1,7 @@
 """LangGraph StateGraph orchestrator for Feature 004 Conversational Copilot (T020, ADR-037)."""
 
 import re
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, TypedDict
@@ -18,6 +19,8 @@ from app.adapters.exceptions import (
     MCPConnectionError,
 )
 from app.adapters.llm.base import LLMMessage, LLMProvider
+from app.observability.langfuse_client import observe_operation
+from app.observability.telemetry import get_metrics
 from app.services.copilot_guardrails import (
     check_domain_and_excluded_activities,
     detect_prompt_injection_signals,
@@ -369,8 +372,34 @@ class CopilotGraph:
             "assistant_response": "",
             "store_clock_context": "",
         }
-        result: CopilotState = self._graph.invoke(initial)
-        return result
+        with observe_operation(
+            "copilot.request",
+            as_type="agent",
+            input_data={
+                "language": language,
+                "history_length": len(history),
+                "message": user_message,
+            },
+            metadata={
+                "role": role,
+                "language": language,
+                "has_store_scope": store_id is not None,
+            },
+            tags=["copilot", role.lower()],
+            trace_name="copilot.request",
+        ) as obs:
+            result: CopilotState = self._graph.invoke(initial)
+            obs.update(
+                output=result.get("assistant_response", ""),
+                metadata={
+                    "intent": result.get("intent"),
+                    "in_domain": result.get("in_domain"),
+                    "tools_used_count": len(result.get("tools_used") or []),
+                    "has_proposal": result.get("proposal_draft") is not None,
+                    "status": "completed",
+                },
+            )
+            return result
 
     @staticmethod
     def _build_store_clock_context(db: Session, store_id: uuid.UUID | None) -> str:
@@ -476,44 +505,60 @@ class CopilotGraph:
         ]
 
     def _guardrail_and_intent(self, state: CopilotState) -> dict[str, Any]:
-        domain_check = check_domain_and_excluded_activities(state["user_message"])
-        if not domain_check.allowed:
-            return {
-                "intent": "out_of_domain",
-                "in_domain": False,
-                "guardrail_reason": domain_check.reason,
-            }
+        with observe_operation(
+            "copilot.intent_classification",
+            as_type="guardrail",
+            input_data={"message": state["user_message"]},
+            metadata={"role": state["role"]},
+        ) as obs:
+            domain_check = check_domain_and_excluded_activities(state["user_message"])
+            if not domain_check.allowed:
+                obs.update(
+                    metadata={"intent": "out_of_domain", "in_domain": False, "source": "guardrail"}
+                )
+                return {
+                    "intent": "out_of_domain",
+                    "in_domain": False,
+                    "guardrail_reason": domain_check.reason,
+                }
 
-        wrapped_user = wrap_untrusted_data(state["user_message"], source="user_message")
-        llm_messages = [
-            *self._wrapped_action_status_messages(state),
-            *self._wrapped_history(state["history"]),
-            LLMMessage(role="user", content=wrapped_user),
-        ]
-        classifier_prompt = _SYSTEM_CLASSIFIER_PROMPT + state.get("store_clock_context", "")
-        structured = self._llm.generate_structured(
-            llm_messages,
-            IntentClassification,
-            system_instruction=classifier_prompt,
-        )
-        parsed = structured.parsed
-        assert isinstance(parsed, IntentClassification)
-        if not parsed.in_domain or parsed.intent == "out_of_domain":
+            wrapped_user = wrap_untrusted_data(state["user_message"], source="user_message")
+            llm_messages = [
+                *self._wrapped_action_status_messages(state),
+                *self._wrapped_history(state["history"]),
+                LLMMessage(role="user", content=wrapped_user),
+            ]
+            classifier_prompt = _SYSTEM_CLASSIFIER_PROMPT + state.get("store_clock_context", "")
+            structured = self._llm.generate_structured(
+                llm_messages,
+                IntentClassification,
+                system_instruction=classifier_prompt,
+            )
+            parsed = structured.parsed
+            assert isinstance(parsed, IntentClassification)
+            obs.update(
+                metadata={
+                    "intent": parsed.intent,
+                    "in_domain": parsed.in_domain,
+                    "source": "llm",
+                }
+            )
+            if not parsed.in_domain or parsed.intent == "out_of_domain":
+                return {
+                    "intent": "out_of_domain",
+                    "in_domain": False,
+                    "guardrail_reason": parsed.reason
+                    or (
+                        "I can only help with running your store, such as sales, stock, "
+                        "deliveries, staffing, tasks, and basic store math."
+                    ),
+                }
             return {
-                "intent": "out_of_domain",
-                "in_domain": False,
-                "guardrail_reason": parsed.reason
-                or (
-                    "I can only help with running your store, such as sales, stock, "
-                    "deliveries, staffing, tasks, and basic store math."
-                ),
+                "intent": parsed.intent,
+                "in_domain": True,
+                "clarification_question": parsed.clarification_question,
+                "guardrail_reason": parsed.reason,
             }
-        return {
-            "intent": parsed.intent,
-            "in_domain": True,
-            "clarification_question": parsed.clarification_question,
-            "guardrail_reason": parsed.reason,
-        }
 
     @staticmethod
     def _route_after_intent(state: CopilotState) -> str:
@@ -562,36 +607,69 @@ class CopilotGraph:
 
             tool_outputs: list[str] = []
             for call in res.tool_calls:
-                try:
-                    data = self._catalog.execute_read_tool(
-                        self._db,
-                        tool_name=call.name,
-                        arguments=call.arguments,
-                        read_tools=self._read_tools,
-                        organization_id=state["organization_id"],
-                        store_id=state["store_id"],
-                        user_id=state["user_id"],
-                        role=state["role"],
-                    )
-                    tools_used.append(call.name)
-                    if isinstance(data.get("rows"), list) and len(data["rows"]) == 0:
-                        missing_sources.append(call.name)
-                    self._accumulate_kpis(call.name, data, kpis, discrepancies)
-                    evidence[call.name] = data
-                    wrapped_tool = wrap_untrusted_data(data, source=f"tool:{call.name}")
-                    tool_signals = detect_prompt_injection_signals(wrapped_tool)
-                    if tool_signals:
-                        state["injection_signals"].extend(tool_signals)
-                    tool_outputs.append(wrapped_tool)
-                except (CopilotForbiddenError, CopilotValidationError, MCPConnectionError) as exc:
-                    failed_tools.append(call.name)
-                    tool_outputs.append(
-                        "One requested lookup failed and must be reported honestly as unavailable: "
-                        + wrap_untrusted_data(
-                            {"message": exc.message},
-                            source=f"tool_error:{call.name}",
+                tool_start = time.perf_counter()
+                with observe_operation(
+                    "copilot.tool_execution",
+                    as_type="tool",
+                    input_data={"tool_name": call.name, "arg_keys": sorted(call.arguments.keys())},
+                    metadata={"tool_name": call.name, "role": state["role"]},
+                ) as tool_obs:
+                    try:
+                        data = self._catalog.execute_read_tool(
+                            self._db,
+                            tool_name=call.name,
+                            arguments=call.arguments,
+                            read_tools=self._read_tools,
+                            organization_id=state["organization_id"],
+                            store_id=state["store_id"],
+                            user_id=state["user_id"],
+                            role=state["role"],
                         )
-                    )
+                        tools_used.append(call.name)
+                        if isinstance(data.get("rows"), list) and len(data["rows"]) == 0:
+                            missing_sources.append(call.name)
+                        self._accumulate_kpis(call.name, data, kpis, discrepancies)
+                        evidence[call.name] = data
+                        wrapped_tool = wrap_untrusted_data(data, source=f"tool:{call.name}")
+                        tool_signals = detect_prompt_injection_signals(wrapped_tool)
+                        if tool_signals:
+                            state["injection_signals"].extend(tool_signals)
+                        tool_outputs.append(wrapped_tool)
+                        tool_obs.update(output=data, metadata={"status": "success"})
+                        m = get_metrics()
+                        if m is not None:
+                            m.copilot_tool_duration_ms.record(
+                                (time.perf_counter() - tool_start) * 1000.0,
+                                {"tool.name": call.name, "outcome": "success"},
+                            )
+                    except (
+                        CopilotForbiddenError,
+                        CopilotValidationError,
+                        MCPConnectionError,
+                    ) as exc:
+                        failed_tools.append(call.name)
+                        tool_obs.update(
+                            level="ERROR",
+                            status_message=type(exc).__name__,
+                            metadata={"status": "error", "error_type": type(exc).__name__},
+                        )
+                        m = get_metrics()
+                        if m is not None:
+                            m.copilot_tool_duration_ms.record(
+                                (time.perf_counter() - tool_start) * 1000.0,
+                                {"tool.name": call.name, "outcome": "error"},
+                            )
+                            m.copilot_tool_errors_total.add(
+                                1, {"tool.name": call.name, "error.type": type(exc).__name__}
+                            )
+                        tool_outputs.append(
+                            "One requested lookup failed and must be reported honestly as "
+                            "unavailable: "
+                            + wrap_untrusted_data(
+                                {"message": exc.message},
+                                source=f"tool_error:{call.name}",
+                            )
+                        )
 
             if kpis:
                 wrapped_kpis = wrap_untrusted_data(kpis, source="calculated_store_figures")

@@ -131,7 +131,27 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "run-execution-worker":
+            from app.db.session import engine as runtime_engine
+            from app.observability import (
+                configure_logging,
+                init_langfuse,
+                init_telemetry,
+                instrument_httpx,
+                instrument_sqlalchemy_engine,
+            )
             from app.services.autonomous_worker_service import AutonomousWorkerService
+
+            settings = get_settings()
+            configure_logging(
+                service_name=f"{settings.otel_service_name}-worker",
+                environment=settings.app_env,
+                level=settings.log_level,
+                log_format=settings.log_format,
+            )
+            init_telemetry(settings, service_name_override=f"{settings.otel_service_name}-worker")
+            instrument_sqlalchemy_engine(runtime_engine, db_role="worker")
+            instrument_httpx()
+            init_langfuse(settings)
 
             db.close()
             AutonomousWorkerService().run_loop(

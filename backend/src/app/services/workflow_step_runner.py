@@ -12,6 +12,7 @@ from app.core.config import Settings, get_settings
 from app.models.capability import CapabilityVersion
 from app.models.h_approval_request import HApprovalRequest
 from app.models.workflow import WorkflowExecution, WorkflowExecutionStep
+from app.observability.propagation import strip_trace_context
 from app.services.capability_execution_service import (
     CapabilityExecutionError,
     CapabilityExecutionService,
@@ -71,7 +72,7 @@ class WorkflowStepRunner:
             .all()
         )
         eval_ctx: dict[str, Any] = {
-            "input": dict(execution.input_context_json or {}),
+            "input": strip_trace_context(execution.input_context_json),
             "steps": {
                 s.step_key: {"output": dict(s.output_json or {}), "status": s.status}
                 for s in all_steps

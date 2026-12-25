@@ -38,6 +38,7 @@ from app.models.task_desk import (
 )
 from app.models.user import User
 from app.models.wms import InventoryBalance, StockMovement
+from app.observability.propagation import inject_trace_context
 from app.repositories.autonomous_execution_repository import AutonomousExecutionRepository
 from app.schemas.autonomous_execution import (
     AutonomousExecutionJobOut,
@@ -407,10 +408,14 @@ class AutonomousExecutionService:
                                 status="queued",
                                 lifecycle_stage="detection",
                                 max_retries=worker_pol.max_retries,
-                                payload_json={
-                                    "sku_id": str(sku_id),
-                                    "monitoring_finding_id": str(finding.id) if finding else None,
-                                },
+                                payload_json=inject_trace_context(
+                                    {
+                                        "sku_id": str(sku_id),
+                                        "monitoring_finding_id": str(finding.id)
+                                        if finding
+                                        else None,
+                                    }
+                                ),
                                 triggered_at_sim_time=sim_now,
                             )
                         )
@@ -462,7 +467,7 @@ class AutonomousExecutionService:
                                 status="queued",
                                 lifecycle_stage="detection",
                                 max_retries=worker_pol.max_retries,
-                                payload_json={"sku_id": str(sku_id)},
+                                payload_json=inject_trace_context({"sku_id": str(sku_id)}),
                                 triggered_at_sim_time=sim_now,
                             )
                         )
@@ -523,7 +528,7 @@ class AutonomousExecutionService:
                                 status="queued",
                                 lifecycle_stage="detection",
                                 max_retries=worker_pol.max_retries,
-                                payload_json={"sku_id": str(sku.id)},
+                                payload_json=inject_trace_context({"sku_id": str(sku.id)}),
                                 triggered_at_sim_time=sim_now,
                             )
                         )
@@ -563,7 +568,7 @@ class AutonomousExecutionService:
                             status="queued",
                             lifecycle_stage="detection",
                             max_retries=worker_pol.max_retries,
-                            payload_json={"complaint_id": str(cmp.id)},
+                            payload_json=inject_trace_context({"complaint_id": str(cmp.id)}),
                             triggered_at_sim_time=sim_now,
                         )
                     )
@@ -605,7 +610,7 @@ class AutonomousExecutionService:
                             status="queued",
                             lifecycle_stage="detection",
                             max_retries=worker_pol.max_retries,
-                            payload_json={"task_id": str(task.id)},
+                            payload_json=inject_trace_context({"task_id": str(task.id)}),
                             triggered_at_sim_time=sim_now,
                         )
                     )

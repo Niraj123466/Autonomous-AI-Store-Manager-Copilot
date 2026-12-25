@@ -7,6 +7,7 @@ from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
 from app.models.audit_log import AuditLog
+from app.observability.logging import get_current_trace_fields
 
 _SENSITIVE_KEY_FRAGMENTS = (
     "password",
@@ -60,6 +61,11 @@ def record_event(
     details: dict[str, Any] | None = None,
 ) -> AuditLog:
     """Insert an append-only audit log record (no update/delete methods exposed)."""
+    sanitized_details = sanitize_details(details)
+    if "trace_id" not in sanitized_details:
+        trace_id, _ = get_current_trace_fields()
+        if trace_id is not None:
+            sanitized_details["trace_id"] = trace_id
     entry = AuditLog(
         organization_id=organization_id,
         store_id=store_id,
@@ -70,7 +76,7 @@ def record_event(
         target_id=target_id,
         outcome=outcome,
         visibility_scope=visibility_scope,
-        details_json=sanitize_details(details),
+        details_json=sanitized_details,
     )
     db.add(entry)
     db.flush()

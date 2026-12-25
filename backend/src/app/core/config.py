@@ -200,6 +200,25 @@ class Settings(BaseSettings):
     execution_worker_max_retries: int = Field(default=3, ge=0, le=10)
     execution_worker_backoff_base_seconds: int = Field(default=15, ge=1, le=600)
 
+    # Observability — Structured Logging, OpenTelemetry, and optional Langfuse
+    log_level: str = "INFO"
+    log_format: Literal["json", "text"] = "json"
+    otel_enabled: bool = True
+    otel_service_name: str = "autonomous-store-manager-backend"
+    otel_service_version: str = "0.1.0"
+    otel_exporter_otlp_endpoint: str | None = None
+    otel_exporter_otlp_headers: str = ""
+    otel_exporter_timeout_ms: int = Field(default=5000, ge=500, le=60000)
+    otel_metrics_enabled: bool = True
+    otel_metrics_export_interval_ms: int = Field(default=30000, ge=1000, le=300000)
+    otel_trace_sample_rate: float = Field(default=1.0, ge=0.0, le=1.0)
+    langfuse_enabled: bool = False
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: str | None = None
+    langfuse_host: str = "https://cloud.langfuse.com"
+    langfuse_tracing_environment: str | None = None
+    observability_capture_ai_content: bool = False
+
 
 @lru_cache
 def get_settings() -> Settings:

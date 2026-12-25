@@ -17,6 +17,7 @@ from app.models.activity import ActivityVersion
 from app.models.h_approval_request import HApprovalRequest
 from app.models.store import Store
 from app.models.workflow import WorkflowDefinition, WorkflowExecution, WorkflowExecutionStep
+from app.observability.propagation import inject_trace_context
 from app.repositories.workflow_repository import WorkflowRepository
 from app.services import audit_service, simulated_clock_service
 from app.services.workflow_dag_advancer import WorkflowDAGAdvancer
@@ -359,7 +360,7 @@ class WorkflowService:
             idempotency_key=idempotency_key,
             concurrency_key=concurrency_key,
             status="queued",
-            input_context_json=dict(input_context or {}),
+            input_context_json=inject_trace_context(input_context),
             triggered_at_sim_time=sim_time,
         )
         try:

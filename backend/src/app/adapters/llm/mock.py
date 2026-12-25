@@ -15,6 +15,7 @@ from app.adapters.llm.base import (
     LLMToolResult,
     LLMUsage,
 )
+from app.observability.langfuse_client import observe_operation
 
 TModel = TypeVar("TModel", bound=BaseModel)
 
@@ -61,25 +62,44 @@ class MockLLMProvider(LLMProvider):
                 "timeout_seconds": timeout_seconds,
             }
         )
-        if self._structured_queue:
-            item = self._structured_queue.popleft()
-            if isinstance(item, Exception):
-                raise item
-            return LLMStructuredResult(
-                parsed=item,
-                raw_text=item.model_dump_json(),
-                model=self._model,
-                usage=LLMUsage(input_tokens=10, output_tokens=10),
-            )
-        if self._structured_handler is not None:
-            parsed = self._structured_handler(messages, response_schema, system_instruction)
-            return LLMStructuredResult(
-                parsed=parsed,
-                raw_text=parsed.model_dump_json(),
-                model=self._model,
-                usage=LLMUsage(input_tokens=10, output_tokens=10),
-            )
-        raise LLMProviderError("MockLLMProvider has no structured response configured.")
+        with observe_operation(
+            "llm.mock.generate_structured",
+            as_type="generation",
+            input_data={"message_count": len(messages), "schema": response_schema.__name__},
+            metadata={"provider": "mock", "operation": "generate_structured"},
+            model=self._model,
+        ) as obs:
+            if self._structured_queue:
+                item = self._structured_queue.popleft()
+                if isinstance(item, Exception):
+                    raise item
+                usage = LLMUsage(input_tokens=10, output_tokens=10)
+                obs.update(
+                    model=self._model,
+                    usage_details={"input": usage.input_tokens, "output": usage.output_tokens},
+                    metadata={"status": "success"},
+                )
+                return LLMStructuredResult(
+                    parsed=item,
+                    raw_text=item.model_dump_json(),
+                    model=self._model,
+                    usage=usage,
+                )
+            if self._structured_handler is not None:
+                parsed = self._structured_handler(messages, response_schema, system_instruction)
+                usage = LLMUsage(input_tokens=10, output_tokens=10)
+                obs.update(
+                    model=self._model,
+                    usage_details={"input": usage.input_tokens, "output": usage.output_tokens},
+                    metadata={"status": "success"},
+                )
+                return LLMStructuredResult(
+                    parsed=parsed,
+                    raw_text=parsed.model_dump_json(),
+                    model=self._model,
+                    usage=usage,
+                )
+            raise LLMProviderError("MockLLMProvider has no structured response configured.")
 
     def generate_with_tools(
         self,
@@ -98,12 +118,36 @@ class MockLLMProvider(LLMProvider):
                 "timeout_seconds": timeout_seconds,
             }
         )
-        if self._tool_queue:
-            item = self._tool_queue.popleft()
-            if isinstance(item, Exception):
-                raise item
-            return item
-        if self._tool_handler is not None:
-            return self._tool_handler(messages, tools, system_instruction)
-        raise LLMProviderError("MockLLMProvider has no tool response configured.")
+        with observe_operation(
+            "llm.mock.generate_with_tools",
+            as_type="generation",
+            input_data={"message_count": len(messages), "tool_count": len(tools)},
+            metadata={"provider": "mock", "operation": "generate_with_tools"},
+            model=self._model,
+        ) as obs:
+            if self._tool_queue:
+                item = self._tool_queue.popleft()
+                if isinstance(item, Exception):
+                    raise item
+                obs.update(
+                    model=self._model,
+                    usage_details={
+                        "input": item.usage.input_tokens,
+                        "output": item.usage.output_tokens,
+                    },
+                    metadata={"status": "success", "tool_call_count": len(item.tool_calls)},
+                )
+                return item
+            if self._tool_handler is not None:
+                result = self._tool_handler(messages, tools, system_instruction)
+                obs.update(
+                    model=self._model,
+                    usage_details={
+                        "input": result.usage.input_tokens,
+                        "output": result.usage.output_tokens,
+                    },
+                    metadata={"status": "success", "tool_call_count": len(result.tool_calls)},
+                )
+                return result
+            raise LLMProviderError("MockLLMProvider has no tool response configured.")
 

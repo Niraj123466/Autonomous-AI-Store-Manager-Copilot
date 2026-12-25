@@ -14,6 +14,7 @@ from app.adapters.mcp.base import (
     MCPToolCallResult,
     MCPTransport,
 )
+from app.observability.langfuse_client import observe_operation
 
 MCP_PROTOCOL_VERSION = "2026-07-28"
 SUPPORTED_PROTOCOL_VERSIONS = frozenset(
@@ -158,113 +159,175 @@ class StreamableHttpMCPTransport(MCPTransport):
 
         last_exc: Exception | None = None
         attempts = (max(0, min(params.max_retries, 3)) + 1) if allow_retries else 1
+        dest_host = urlparse(params.endpoint_url).hostname or "unknown"
 
-        for attempt in range(attempts):
-            try:
-                with httpx.Client(
-                    timeout=timeout,
-                    follow_redirects=False,
-                    transport=self._http_transport,
-                ) as client:
-                    response = client.post(
-                        target_url,
-                        json=payload,
-                        headers=headers,
-                        extensions=extensions or None,
-                    )
-            except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError) as exc:
-                last_exc = exc
-                if attempt + 1 < attempts:
-                    continue
-                raise MCPConnectionError(
-                    "Timed out or failed to connect to MCP server.",
-                    health_status="unreachable",
-                ) from exc
-            except httpx.HTTPError as exc:
-                raise MCPConnectionError(
-                    "HTTP client error communicating with MCP server.",
-                    health_status="unreachable",
-                ) from exc
-
-            if 300 <= response.status_code < 400:
-                raise MCPConnectionError(
-                    "MCP server attempted an HTTP redirect, which is disallowed.",
-                    health_status="degraded",
-                )
-            if response.status_code in (401, 403):
-                raise MCPConnectionError(
-                    f"MCP server rejected authentication (HTTP {response.status_code}).",
-                    health_status="degraded",
-                )
-            if response.status_code in _TRANSIENT_STATUS_CODES and attempt + 1 < attempts:
-                continue
-            if response.status_code >= 400:
-                raise MCPConnectionError(
-                    f"MCP server returned HTTP {response.status_code}.",
-                    health_status="degraded",
-                )
-
-            content_bytes = response.content
-            if len(content_bytes) > MAX_RESPONSE_BYTES:
-                raise MCPConnectionError(
-                    "MCP server response exceeded maximum allowed payload size.",
-                    health_status="degraded",
-                )
-
-            content_type = response.headers.get("content-type", "").lower()
-            if "text/event-stream" in content_type:
-                text = content_bytes.decode("utf-8", errors="replace")
-                rpc_msg = _parse_sse_jsonrpc(text, req_id)
-            else:
+        with observe_operation(
+            "mcp.connector_call",
+            as_type="tool",
+            metadata={
+                "mcp_method": method,
+                "destination_host": dest_host,
+                "protocol_version": protocol_version,
+                "max_attempts": attempts,
+            },
+        ) as obs:
+            for attempt in range(attempts):
                 try:
-                    parsed = json.loads(content_bytes.decode("utf-8"))
-                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    with httpx.Client(
+                        timeout=timeout,
+                        follow_redirects=False,
+                        transport=self._http_transport,
+                    ) as client:
+                        response = client.post(
+                            target_url,
+                            json=payload,
+                            headers=headers,
+                            extensions=extensions or None,
+                        )
+                except (httpx.TimeoutException, httpx.ConnectError, httpx.NetworkError) as exc:
+                    last_exc = exc
+                    if attempt + 1 < attempts:
+                        continue
+                    obs.update(
+                        level="ERROR",
+                        status_message=type(exc).__name__,
+                        metadata={"attempt": attempt + 1, "outcome": "network_error"},
+                    )
                     raise MCPConnectionError(
-                        "MCP server returned invalid JSON payload.",
-                        health_status="degraded",
+                        "Timed out or failed to connect to MCP server.",
+                        health_status="unreachable",
                     ) from exc
-                if not isinstance(parsed, dict):
+                except httpx.HTTPError as exc:
+                    obs.update(
+                        level="ERROR",
+                        status_message=type(exc).__name__,
+                        metadata={"attempt": attempt + 1, "outcome": "http_client_error"},
+                    )
                     raise MCPConnectionError(
-                        "MCP server JSON-RPC response must be an object.",
+                        "HTTP client error communicating with MCP server.",
+                        health_status="unreachable",
+                    ) from exc
+
+                if 300 <= response.status_code < 400:
+                    obs.update(
+                        level="ERROR",
+                        status_message="redirect_disallowed",
+                        metadata={
+                            "http_status": response.status_code,
+                            "attempt": attempt + 1,
+                        },
+                    )
+                    raise MCPConnectionError(
+                        "MCP server attempted an HTTP redirect, which is disallowed.",
                         health_status="degraded",
                     )
-                rpc_msg = parsed
-
-            if rpc_msg.get("jsonrpc") != "2.0" or str(rpc_msg.get("id")) != req_id:
-                raise MCPConnectionError(
-                    "MCP server returned mismatched JSON-RPC 2.0 version or response id.",
-                    health_status="degraded",
-                )
-
-            if "error" in rpc_msg:
-                err_obj = rpc_msg.get("error")
-                if (
-                    not isinstance(err_obj, dict)
-                    or not isinstance(err_obj.get("code"), int)
-                    or not isinstance(err_obj.get("message"), str)
-                ):
+                if response.status_code in (401, 403):
+                    obs.update(
+                        level="ERROR",
+                        status_message="auth_rejected",
+                        metadata={
+                            "http_status": response.status_code,
+                            "attempt": attempt + 1,
+                        },
+                    )
                     raise MCPConnectionError(
-                        "MCP server returned malformed JSON-RPC error object.",
+                        f"MCP server rejected authentication (HTTP {response.status_code}).",
                         health_status="degraded",
                     )
-                raise MCPConnectionError(
-                    f"MCP server returned JSON-RPC error [{err_obj['code']}]: "
-                    f"{err_obj['message'][:200]}",
-                    health_status="degraded",
-                )
+                if response.status_code in _TRANSIENT_STATUS_CODES and attempt + 1 < attempts:
+                    continue
+                if response.status_code >= 400:
+                    obs.update(
+                        level="ERROR",
+                        status_message=f"http_{response.status_code}",
+                        metadata={
+                            "http_status": response.status_code,
+                            "attempt": attempt + 1,
+                        },
+                    )
+                    raise MCPConnectionError(
+                        f"MCP server returned HTTP {response.status_code}.",
+                        health_status="degraded",
+                    )
 
-            result = rpc_msg.get("result")
-            if not isinstance(result, dict):
-                raise MCPConnectionError(
-                    "MCP server JSON-RPC response missing 'result' object.",
-                    health_status="degraded",
-                )
-            return result, response.headers
+                content_bytes = response.content
+                if len(content_bytes) > MAX_RESPONSE_BYTES:
+                    obs.update(
+                        level="ERROR",
+                        status_message="payload_too_large",
+                        metadata={"http_status": response.status_code, "attempt": attempt + 1},
+                    )
+                    raise MCPConnectionError(
+                        "MCP server response exceeded maximum allowed payload size.",
+                        health_status="degraded",
+                    )
 
-        raise MCPConnectionError(
-            f"MCP server connection failed after retries: {type(last_exc).__name__}",
-            health_status="unreachable",
-        )
+                content_type = response.headers.get("content-type", "").lower()
+                if "text/event-stream" in content_type:
+                    text = content_bytes.decode("utf-8", errors="replace")
+                    rpc_msg = _parse_sse_jsonrpc(text, req_id)
+                else:
+                    try:
+                        parsed = json.loads(content_bytes.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                        raise MCPConnectionError(
+                            "MCP server returned invalid JSON payload.",
+                            health_status="degraded",
+                        ) from exc
+                    if not isinstance(parsed, dict):
+                        raise MCPConnectionError(
+                            "MCP server JSON-RPC response must be an object.",
+                            health_status="degraded",
+                        )
+                    rpc_msg = parsed
+
+                if rpc_msg.get("jsonrpc") != "2.0" or str(rpc_msg.get("id")) != req_id:
+                    raise MCPConnectionError(
+                        "MCP server returned mismatched JSON-RPC 2.0 version or response id.",
+                        health_status="degraded",
+                    )
+
+                if "error" in rpc_msg:
+                    err_obj = rpc_msg.get("error")
+                    if (
+                        not isinstance(err_obj, dict)
+                        or not isinstance(err_obj.get("code"), int)
+                        or not isinstance(err_obj.get("message"), str)
+                    ):
+                        raise MCPConnectionError(
+                            "MCP server returned malformed JSON-RPC error object.",
+                            health_status="degraded",
+                        )
+                    obs.update(
+                        level="ERROR",
+                        status_message=f"jsonrpc_error_{err_obj['code']}",
+                        metadata={"http_status": response.status_code, "attempt": attempt + 1},
+                    )
+                    raise MCPConnectionError(
+                        f"MCP server returned JSON-RPC error [{err_obj['code']}]: "
+                        f"{err_obj['message'][:200]}",
+                        health_status="degraded",
+                    )
+
+                result = rpc_msg.get("result")
+                if not isinstance(result, dict):
+                    raise MCPConnectionError(
+                        "MCP server JSON-RPC response missing 'result' object.",
+                        health_status="degraded",
+                    )
+                obs.update(
+                    metadata={
+                        "http_status": response.status_code,
+                        "attempt": attempt + 1,
+                        "outcome": "success",
+                    }
+                )
+                return result, response.headers
+
+            raise MCPConnectionError(
+                f"MCP server connection failed after retries: {type(last_exc).__name__}",
+                health_status="unreachable",
+            )
 
     def _post_jsonrpc(
         self,

@@ -1,5 +1,6 @@
 """Google Gemini adapter implementing LLMProvider via google-genai (T012)."""
 
+import logging
 import time
 from typing import Any, TypeVar
 
@@ -18,10 +19,44 @@ from app.adapters.llm.base import (
     LLMToolResult,
     LLMUsage,
 )
+from app.observability.langfuse_client import observe_operation
+from app.observability.telemetry import get_metrics
 
+logger = logging.getLogger(__name__)
 TModel = TypeVar("TModel", bound=BaseModel)
 
 _TRANSIENT_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+
+
+def _record_llm_metrics(
+    *,
+    provider: str,
+    model: str,
+    operation: str,
+    duration_ms: float,
+    usage: LLMUsage | None = None,
+    error_type: str | None = None,
+) -> None:
+    metrics = get_metrics()
+    if metrics is None:
+        return
+    try:
+        attrs = {
+            "llm.provider": provider,
+            "llm.model": model,
+            "llm.operation": operation,
+        }
+        metrics.llm_requests_total.add(1, attrs)
+        metrics.llm_request_duration_ms.record(duration_ms, attrs)
+        if usage is not None:
+            if usage.input_tokens > 0:
+                metrics.llm_tokens_total.add(usage.input_tokens, {**attrs, "token.type": "input"})
+            if usage.output_tokens > 0:
+                metrics.llm_tokens_total.add(usage.output_tokens, {**attrs, "token.type": "output"})
+        if error_type is not None:
+            metrics.llm_errors_total.add(1, {**attrs, "error.type": error_type})
+    except Exception:
+        pass
 
 
 class GeminiLLMProvider(LLMProvider):
@@ -133,27 +168,62 @@ class GeminiLLMProvider(LLMProvider):
             response_json_schema=response_schema.model_json_schema(),
             temperature=0.1,
         )
-        response = self._call_with_retries(
-            contents=self._to_contents(messages),
-            config=config,
-            timeout_seconds=timeout_seconds,
-        )
-        raw_text = str(getattr(response, "text", "") or "")
-        try:
-            parsed = response_schema.model_validate_json(raw_text)
-        except ValidationError as exc:
-            raise LLMProviderError(
-                "Gemini returned malformed structured output.",
-                code="COPILOT_LLM_UNAVAILABLE",
-                status_code=502,
-            ) from exc
-
-        return LLMStructuredResult(
-            parsed=parsed,
-            raw_text=raw_text,
+        start = time.perf_counter()
+        with observe_operation(
+            "llm.gemini.generate_structured",
+            as_type="generation",
+            input_data={"message_count": len(messages), "schema": response_schema.__name__},
+            metadata={"provider": "gemini", "operation": "generate_structured"},
             model=self._model,
-            usage=self._extract_usage(response),
-        )
+        ) as obs:
+            try:
+                response = self._call_with_retries(
+                    contents=self._to_contents(messages),
+                    config=config,
+                    timeout_seconds=timeout_seconds,
+                )
+                raw_text = str(getattr(response, "text", "") or "")
+                try:
+                    parsed = response_schema.model_validate_json(raw_text)
+                except ValidationError as exc:
+                    raise LLMProviderError(
+                        "Gemini returned malformed structured output.",
+                        code="COPILOT_LLM_UNAVAILABLE",
+                        status_code=502,
+                    ) from exc
+
+                usage = self._extract_usage(response)
+                obs.update(
+                    output=raw_text,
+                    model=self._model,
+                    usage_details={
+                        "input": usage.input_tokens,
+                        "output": usage.output_tokens,
+                    },
+                    metadata={"status": "success"},
+                )
+                _record_llm_metrics(
+                    provider="gemini",
+                    model=self._model,
+                    operation="generate_structured",
+                    duration_ms=(time.perf_counter() - start) * 1000.0,
+                    usage=usage,
+                )
+                return LLMStructuredResult(
+                    parsed=parsed,
+                    raw_text=raw_text,
+                    model=self._model,
+                    usage=usage,
+                )
+            except Exception as exc:
+                _record_llm_metrics(
+                    provider="gemini",
+                    model=self._model,
+                    operation="generate_structured",
+                    duration_ms=(time.perf_counter() - start) * 1000.0,
+                    error_type=type(exc).__name__,
+                )
+                raise
 
     def generate_with_tools(
         self,
@@ -180,27 +250,70 @@ class GeminiLLMProvider(LLMProvider):
             tools=tool_decls,
             temperature=0.2,
         )
-        response = self._call_with_retries(
-            contents=self._to_contents(messages),
-            config=config,
-            timeout_seconds=timeout_seconds,
-        )
-
-        extracted_calls: list[LLMToolCall] = []
-        raw_calls = getattr(response, "function_calls", None) or []
-        for fc in raw_calls:
-            name = str(getattr(fc, "name", "") or "")
-            args = getattr(fc, "args", None)
-            extracted_calls.append(
-                LLMToolCall(
-                    name=name,
-                    arguments=dict(args) if isinstance(args, dict) else {},
-                )
-            )
-
-        return LLMToolResult(
-            text=str(getattr(response, "text", "") or ""),
-            tool_calls=extracted_calls,
+        start = time.perf_counter()
+        with observe_operation(
+            "llm.gemini.generate_with_tools",
+            as_type="generation",
+            input_data={
+                "message_count": len(messages),
+                "tool_count": len(tools),
+                "tool_names": [t.name for t in tools[:30]],
+            },
+            metadata={"provider": "gemini", "operation": "generate_with_tools"},
             model=self._model,
-            usage=self._extract_usage(response),
-        )
+        ) as obs:
+            try:
+                response = self._call_with_retries(
+                    contents=self._to_contents(messages),
+                    config=config,
+                    timeout_seconds=timeout_seconds,
+                )
+
+                extracted_calls: list[LLMToolCall] = []
+                raw_calls = getattr(response, "function_calls", None) or []
+                for fc in raw_calls:
+                    name = str(getattr(fc, "name", "") or "")
+                    args = getattr(fc, "args", None)
+                    extracted_calls.append(
+                        LLMToolCall(
+                            name=name,
+                            arguments=dict(args) if isinstance(args, dict) else {},
+                        )
+                    )
+
+                text = str(getattr(response, "text", "") or "")
+                usage = self._extract_usage(response)
+                obs.update(
+                    output={
+                        "text_length": len(text),
+                        "tool_calls": [c.name for c in extracted_calls],
+                    },
+                    model=self._model,
+                    usage_details={
+                        "input": usage.input_tokens,
+                        "output": usage.output_tokens,
+                    },
+                    metadata={"status": "success", "tool_call_count": len(extracted_calls)},
+                )
+                _record_llm_metrics(
+                    provider="gemini",
+                    model=self._model,
+                    operation="generate_with_tools",
+                    duration_ms=(time.perf_counter() - start) * 1000.0,
+                    usage=usage,
+                )
+                return LLMToolResult(
+                    text=text,
+                    tool_calls=extracted_calls,
+                    model=self._model,
+                    usage=usage,
+                )
+            except Exception as exc:
+                _record_llm_metrics(
+                    provider="gemini",
+                    model=self._model,
+                    operation="generate_with_tools",
+                    duration_ms=(time.perf_counter() - start) * 1000.0,
+                    error_type=type(exc).__name__,
+                )
+                raise

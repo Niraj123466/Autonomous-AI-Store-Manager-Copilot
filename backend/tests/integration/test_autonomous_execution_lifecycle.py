@@ -185,168 +185,202 @@ def test_aut_11_two_phase_task_completion_and_duplicate_replay(
         _truncate_test_database(test_database_url)
 
 
-def test_aut_13_before_aut_12_precedence_h_approval_and_fallback(db_session: Session) -> None:
-    _, store, mgr, whs, skus = _setup_store(db_session)
-    sku = skus[1]
-    wh1, wh2 = whs[0], whs[1]
-
-    b1 = db_session.scalar(
-        select(InventoryBalance).where(
-            InventoryBalance.store_id == store.id,
-            InventoryBalance.warehouse_id == wh1.id,
-            InventoryBalance.sku_id == sku.id,
-        )
+def test_aut_13_before_aut_12_precedence_h_approval_and_fallback(
+    test_database_url: str | None,
+) -> None:
+    if not test_database_url:
+        pytest.skip("TEST_DATABASE_URL required")
+    engine = create_engine(
+        test_database_url, pool_pre_ping=True, pool_reset_on_return="rollback"
     )
-    b2 = db_session.scalar(
-        select(InventoryBalance).where(
-            InventoryBalance.store_id == store.id,
-            InventoryBalance.warehouse_id == wh2.id,
-            InventoryBalance.sku_id == sku.id,
-        )
+    SessionLocal = sessionmaker(
+        bind=engine, autoflush=False, autocommit=False, expire_on_commit=False
     )
-    assert b1 is not None and b2 is not None
-    # Local shortage in wh1 (2 <= 10) while wh2 has surplus (50 > 15)
-    b1.shelf_quantity = 1
-    b1.backroom_quantity = 1
-    b2.shelf_quantity = 5
-    b2.backroom_quantity = 50
-    db_session.flush()
+    try:
+        with SessionLocal() as db_session:
+            _, store, mgr, whs, skus = _setup_store(db_session)
+            store_id = store.id
+            mgr_id = mgr.id
+            sku = skus[1]
+            sku_id = sku.id
+            sku2_id = skus[2].id
+            wh1, wh2 = whs[0], whs[1]
 
-    svc = AutonomousExecutionService()
-    svc.scan_and_enqueue(
-        db_session,
-        store=store,
-        trigger_type="scheduled",
-        activities=["AUT-13", "AUT-12"],
-        idempotency_key="prec-1",
-        process_inline=True,
-        commit=False,
-    )
-
-    j13 = db_session.scalar(
-        select(AutonomousExecutionJob).where(
-            AutonomousExecutionJob.store_id == store.id,
-            AutonomousExecutionJob.activity_code == "AUT-13",
-            AutonomousExecutionJob.source_ref_id == str(sku.id),
-        )
-    )
-    j12 = db_session.scalar(
-        select(AutonomousExecutionJob).where(
-            AutonomousExecutionJob.store_id == store.id,
-            AutonomousExecutionJob.activity_code == "AUT-12",
-            AutonomousExecutionJob.source_ref_id == str(sku.id),
-        )
-    )
-    assert j13 is not None and j13.status == "awaiting_h_approval"
-    assert j12 is None  # Suppressed by AUT-13 precedence
-    assert j13.h_approval_request_id is not None
-
-    # Zero ActionProposals fabricated for background approvals
-    prop_count = db_session.scalar(select(func.count(ActionProposal.id)))
-    assert prop_count == 0
-
-    approval = db_session.get(HApprovalRequest, j13.h_approval_request_id)
-    assert approval is not None
-    assert approval.source_channel == "autonomous_execution"
-    assert approval.requested_by_user_id is None
-
-    # Approve HApprovalRequest -> transitions job to queued (unleased), NOT unleased executing
-    from app.models.session import UserSession
-
-    sess = UserSession(
-        user_id=mgr.id,
-        expires_at=datetime.now(UTC) + timedelta(days=1),
-    )
-    db_session.add(sess)
-    db_session.flush()
-    ctx = AuthenticatedContext(user=mgr, session=sess)
-    h_svc = HApprovalService()
-    approved_rec, executed_inline = h_svc.approve_and_execute(
-        db_session, ctx, approval.id, reason="Approved transfer"
-    )
-    assert approved_rec.approval_status == "approved"
-    assert approved_rec.decided_by_user_id == mgr.id
-    assert executed_inline is False
-
-    db_session.refresh(j13)
-    assert j13.status == "queued"
-    assert j13.lease_owner is None
-    assert j13.lease_expires_at is None
-    assert j13.lifecycle_stage == "execution"
-
-    # Duplicate approval callback is idempotent
-    _, executed_dup = h_svc.approve_and_execute(
-        db_session, ctx, approval.id, reason="Duplicate callback"
-    )
-    assert executed_dup is False
-    db_session.refresh(j13)
-    assert j13.status == "queued"
-
-    # Worker claims and executes approved AUT-13
-    worker = AutonomousWorkerService(worker_id="test-w-h")
-    done_job = worker.run_once(db_session, recover_leases=False)
-    assert done_job is not None
-    assert done_job.id == j13.id
-    assert done_job.status == "completed"
-    tr = db_session.get(TransferRequest, approval.target_id)
-    assert tr is not None and tr.status == "executed"
-
-    # Now simulate store-wide shortage for another SKU -> AUT-12 prepares PurchaseRequisition
-    sku2 = skus[2]
-    for b in db_session.scalars(
-        select(InventoryBalance).where(
-            InventoryBalance.store_id == store.id, InventoryBalance.sku_id == sku2.id
-        )
-    ).all():
-        b.shelf_quantity = 0
-        b.backroom_quantity = 0
-    if db_session.scalar(select(Supplier).where(Supplier.store_id == store.id)) is None:
-        db_session.add(
-            Supplier(
-                store_id=store.id,
-                supplier_code="SUP-1",
-                name="Test Supplier",
-                lead_time_days=2,
-                is_active=True,
+            b1 = db_session.scalar(
+                select(InventoryBalance).where(
+                    InventoryBalance.store_id == store_id,
+                    InventoryBalance.warehouse_id == wh1.id,
+                    InventoryBalance.sku_id == sku_id,
+                )
             )
-        )
-    db_session.flush()
+            b2 = db_session.scalar(
+                select(InventoryBalance).where(
+                    InventoryBalance.store_id == store_id,
+                    InventoryBalance.warehouse_id == wh2.id,
+                    InventoryBalance.sku_id == sku_id,
+                )
+            )
+            assert b1 is not None and b2 is not None
+            # Local shortage in wh1 (2 <= 10) while wh2 has surplus (50 > 15)
+            b1.shelf_quantity = 1
+            b1.backroom_quantity = 1
+            b2.shelf_quantity = 5
+            b2.backroom_quantity = 50
+            db_session.flush()
 
-    svc.scan_and_enqueue(
-        db_session,
-        store=store,
-        trigger_type="scheduled",
-        activities=["AUT-13", "AUT-12"],
-        idempotency_key="prec-2",
-        process_inline=True,
-        commit=False,
-    )
-    j12_new = db_session.scalar(
-        select(AutonomousExecutionJob).where(
-            AutonomousExecutionJob.store_id == store.id,
-            AutonomousExecutionJob.activity_code == "AUT-12",
-            AutonomousExecutionJob.source_ref_id == str(sku2.id),
-        )
-    )
-    assert j12_new is not None and j12_new.status == "awaiting_h_approval"
-    assert (
-        db_session.scalar(
-            select(func.count(PurchaseOrder.id)).where(
-                PurchaseOrder.store_id == store.id,
-                PurchaseOrder.sku_id == sku2.id,
+            svc = AutonomousExecutionService()
+            svc.scan_and_enqueue(
+                db_session,
+                store=store,
+                trigger_type="scheduled",
+                activities=["AUT-13", "AUT-12"],
+                idempotency_key="prec-1",
+                process_inline=True,
+                commit=False,
             )
-        )
-        == 0
-    )
-    assert (
-        db_session.scalar(
-            select(func.count(PurchaseRequisition.id)).where(
-                PurchaseRequisition.store_id == store.id,
-                PurchaseRequisition.status == "pending",
+
+            j13 = db_session.scalar(
+                select(AutonomousExecutionJob).where(
+                    AutonomousExecutionJob.store_id == store_id,
+                    AutonomousExecutionJob.activity_code == "AUT-13",
+                    AutonomousExecutionJob.source_ref_id == str(sku_id),
+                )
             )
-        )
-        >= 1
-    )
+            j12 = db_session.scalar(
+                select(AutonomousExecutionJob).where(
+                    AutonomousExecutionJob.store_id == store_id,
+                    AutonomousExecutionJob.activity_code == "AUT-12",
+                    AutonomousExecutionJob.source_ref_id == str(sku_id),
+                )
+            )
+            assert j13 is not None and j13.status == "awaiting_h_approval"
+            assert j12 is None  # Suppressed by AUT-13 precedence
+            assert j13.h_approval_request_id is not None
+            j13_id = j13.id
+            approval_id = j13.h_approval_request_id
+
+            # Zero ActionProposals fabricated for background approvals
+            prop_count = db_session.scalar(select(func.count(ActionProposal.id)))
+            assert prop_count == 0
+
+            approval = db_session.get(HApprovalRequest, approval_id)
+            assert approval is not None
+            assert approval.source_channel == "autonomous_execution"
+            assert approval.requested_by_user_id is None
+            target_id = approval.target_id
+            db_session.commit()
+
+        # Approve HApprovalRequest in its own Manager transaction
+        from app.models.session import UserSession
+        from app.models.user import User
+
+        with SessionLocal() as mgr_db:
+            mgr_row = mgr_db.get(User, mgr_id)
+            assert mgr_row is not None
+            sess = UserSession(
+                user_id=mgr_row.id,
+                expires_at=datetime.now(UTC) + timedelta(days=1),
+            )
+            mgr_db.add(sess)
+            mgr_db.flush()
+            ctx = AuthenticatedContext(user=mgr_row, session=sess)
+            h_svc = HApprovalService()
+            approved_rec, executed_inline = h_svc.approve_and_execute(
+                mgr_db, ctx, approval_id, reason="Approved transfer"
+            )
+            assert approved_rec.approval_status == "approved"
+            assert approved_rec.decided_by_user_id == mgr_id
+            assert executed_inline is False
+
+            j13_chk = mgr_db.get(AutonomousExecutionJob, j13_id)
+            assert j13_chk is not None
+            assert j13_chk.status == "queued"
+            assert j13_chk.lease_owner is None
+            assert j13_chk.lease_expires_at is None
+            assert j13_chk.lifecycle_stage == "execution"
+
+            # Duplicate approval callback is idempotent
+            _, executed_dup = h_svc.approve_and_execute(
+                mgr_db, ctx, approval_id, reason="Duplicate callback"
+            )
+            assert executed_dup is False
+            mgr_db.refresh(j13_chk)
+            assert j13_chk.status == "queued"
+            mgr_db.commit()
+
+        # Worker claims and executes approved AUT-13 in its own system_worker transaction
+        worker = AutonomousWorkerService(worker_id="test-w-h")
+        with SessionLocal() as w_db:
+            done_job = worker.run_once(w_db, recover_leases=False)
+            assert done_job is not None
+            assert done_job.id == j13_id
+            assert done_job.status == "completed"
+            tr = w_db.get(TransferRequest, target_id)
+            assert tr is not None and tr.status == "executed"
+
+        # Now simulate store-wide shortage for another SKU -> AUT-12 prepares PurchaseRequisition
+        with SessionLocal() as db_session:
+            store_row = db_session.get(Store, store_id)
+            assert store_row is not None
+            for b in db_session.scalars(
+                select(InventoryBalance).where(
+                    InventoryBalance.store_id == store_id, InventoryBalance.sku_id == sku2_id
+                )
+            ).all():
+                b.shelf_quantity = 0
+                b.backroom_quantity = 0
+            if db_session.scalar(select(Supplier).where(Supplier.store_id == store_id)) is None:
+                db_session.add(
+                    Supplier(
+                        store_id=store_id,
+                        supplier_code="SUP-1",
+                        name="Test Supplier",
+                        lead_time_days=2,
+                        is_active=True,
+                    )
+                )
+            db_session.flush()
+
+            svc = AutonomousExecutionService()
+            svc.scan_and_enqueue(
+                db_session,
+                store=store_row,
+                trigger_type="scheduled",
+                activities=["AUT-13", "AUT-12"],
+                idempotency_key="prec-2",
+                process_inline=True,
+                commit=False,
+            )
+            j12_new = db_session.scalar(
+                select(AutonomousExecutionJob).where(
+                    AutonomousExecutionJob.store_id == store_id,
+                    AutonomousExecutionJob.activity_code == "AUT-12",
+                    AutonomousExecutionJob.source_ref_id == str(sku2_id),
+                )
+            )
+            assert j12_new is not None and j12_new.status == "awaiting_h_approval"
+            assert (
+                db_session.scalar(
+                    select(func.count(PurchaseOrder.id)).where(
+                        PurchaseOrder.store_id == store_id,
+                        PurchaseOrder.sku_id == sku2_id,
+                    )
+                )
+                == 0
+            )
+            assert (
+                db_session.scalar(
+                    select(func.count(PurchaseRequisition.id)).where(
+                        PurchaseRequisition.store_id == store_id,
+                        PurchaseRequisition.status == "pending",
+                    )
+                )
+                >= 1
+            )
+            db_session.commit()
+    finally:
+        engine.dispose()
+        _truncate_test_database(test_database_url)
 
 
 def test_aut_22_complaint_replay_and_aut_30_notifications(
