@@ -152,10 +152,30 @@ flowchart TB
 
 The Copilot ([`backend/src/app/services/copilot_graph.py`](backend/src/app/services/copilot_graph.py)) is designed to answer operational questions accurately without letting the LLM fabricate store figures:
 
-- **Guardrail & Intent Node**: Deterministic regex checks in `copilot_guardrails.py` block prompt-injection markers and excluded activities before the LLM classifies the message into one of 6 intents (`information_retrieval`, `analysis`, `planning`, `action`, `clarification`, `out_of_domain`).
+```mermaid
+flowchart TB
+  Start(["START"]) --> Load["load_context_and_catalog<br/>Build scoped read/write tool catalogs"]
+  Load --> Guard["guardrail_and_intent<br/>Regex guardrails + 6-intent classifier"]
+
+  Guard -->|"information_retrieval / analysis"| Retrieve["retrieve_or_analyze<br/>Bounded read-only tool loop"]
+  Guard -->|"planning"| Plan["plan_node<br/>Bounded read-only tool loop"]
+  Guard -->|"action"| Propose["propose_action_node<br/>Creates ActionProposal / HApproval"]
+  Guard -->|"clarification / out_of_domain"| Clarify["clarify_or_decline_node<br/>No tools invoked"]
+
+  Retrieve --> End(["END"])
+  Plan --> End
+  Propose --> End
+  Clarify --> End
+```
+
+- **Catalog & Context Loading (`load_context_and_catalog`)**: Queries built-in simulated adapters plus only **approved, active, healthy** MCP tools, splitting them into separate `read_tools` and `write_tools` pools under PostgreSQL RLS.
+- **Guardrail & Intent Node (`guardrail_and_intent`)**: Deterministic regex checks in `copilot_guardrails.py` block prompt-injection markers and excluded activities before the LLM classifies the message into one of 6 intents (`information_retrieval`, `analysis`, `planning`, `action`, `clarification`, `out_of_domain`).
+- **Conditional Routing (`_route_after_intent`)**:
+  - `information_retrieval` / `analysis` → `retrieve_or_analyze` (read-only tools only, bounded to `max_rounds=4`).
+  - `planning` → `plan_node` (read-only tools only, bounded to `max_rounds=4`).
+  - `action` → `propose_action_node` (produces persisted `ActionProposal` records and formal `HApprovalRequest` records for `[H]` actions rather than mutating business tables inline during chat).
+  - `clarification` / `out_of_domain` → `clarify_or_decline_node` (no tools invoked).
 - **Provider Abstraction**: Uses `GeminiLLMProvider` (default model `gemini-3.5-flash-lite`) in live mode and `MockLLMProvider` for deterministic unit tests.
-- **Structural Read/Write Tool Separation**: `CopilotToolCatalog` queries built-in simulated adapters plus only **approved, active, healthy** MCP tools, splitting them into separate `read_tools` and `write_tools` pools. Read-only intents cannot see or call write tools.
-- **Controlled Proposals**: Write operations produce persisted `ActionProposal` records (and formal `HApprovalRequest` records for `[H]` actions) rather than mutating business tables inline during chat.
 - **Prompt-Injection Boundaries**: External records and MCP tool outputs are serialized inside `<untrusted_data>` delimiters before returning to the model.
 - **Conversation & Memory Persistence**: Conversations, messages, personal preferences, and store-scoped memories are persisted in PostgreSQL under RLS.
 
