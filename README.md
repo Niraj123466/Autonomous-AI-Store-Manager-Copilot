@@ -1,282 +1,347 @@
 # Autonomous AI Store Manager
 
-Local demo & supervisor platform for an AI-assisted retail store operations manager built with **FastAPI**, **PostgreSQL**, **LangGraph / Google Gemini**, and **React + TypeScript + Vite**.
+**AI-assisted retail store operations platform with proactive monitoring, governed automation, human-in-the-loop approvals, and full-stack observability.**
+
+![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)
+![LangGraph](https://img.shields.io/badge/LangGraph-Orchestration-1C3C3C)
+![OpenTelemetry](https://img.shields.io/badge/OpenTelemetry-Tracing%20%26%20Metrics-000000?logo=opentelemetry&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+
+Autonomous AI Store Manager helps supermarket managers and administrators monitor store health, investigate operational issues using natural language, automate routine tasks within deterministic rules, and govern high-impact decisions through formal human approval workflows.
 
 ---
 
-## Implemented Features
+## Overview
 
-| Feature | Status | Notes |
-|---|---|---|
-| **001 — Platform Foundation & Multi-Manager Access** | Implemented | JWT + refresh-token rotation, RBAC (`Administrator` / `Manager`), org/store isolation, append-only `audit_logs` |
-| **002 — Simulated Operational Systems** | Implemented | POS, ERP, WMS, HR, Task/Service Desk, simulated clock, deterministic event replay |
-| **003 — Dynamic MCP Tool Registry** | Implemented | Streamable HTTP MCP transport, schema/SSRF validation, Fernet credential encryption, admin approval |
-| **004 — Conversational Copilot** | Implemented | 6-intent LangGraph workflow (including `clarification`), `GeminiLLMProvider` (`gemini-3.5-flash-lite`) & `MockLLMProvider`, `ActionProposal` & `HApprovalRequest` |
-| **005 — Proactive Monitoring** | Implemented | `MON-01` (sales), `MON-05` (stock), `MON-07` (deliveries), `MON-09` (staffing), `MON-10` (prioritization) |
-| **006 — Autonomous Execution** | Implemented | `AUT-11`, `AUT-12` (H), `AUT-13` (H), `AUT-22`, `AUT-30`, PostgreSQL-backed worker, pause/resume |
-| **007 — Supervisor Dashboard** | Implemented | React SPA (Store Overview, AI Copilot, Approvals, Tasks & Execution, Monitoring, Audit Logs, MCP Governance, User Management) |
-| **009 — Manager & Store Memory** | Implemented | Owner-only personal preferences + store-scoped operational memory APIs (`/api/v1/memory/*`) & Copilot retrieval |
-| **Phase 1 — DB Security, RLS & Analytics Isolation** | Implemented | `security_ctx` auth bootstrap & transaction-scoped context, PostgreSQL `FORCE ROW LEVEL SECURITY`, `analytics_readonly` single-use ticket isolation, `activity_definitions`/`activity_versions`, worker `lifecycle_stage` preservation (`0009`–`0014`) |
-| **Phase 2 — Universal Capability Registry & Policy Engine** | Implemented | 19-dimension `UniversalCapabilityContract`, 5-state lifecycle & schema drift, deterministic `PolicyEngine` + `FinancialResolver`, governed `CapabilityExecutionService`, cryptographic `HApprovalRequest` binding (`0015`–`0016`) |
-| **Phase 3 — Workflow Engine & Activity Builder (C.1–C.6)** | Implemented | Declarative JSON DAG engine (`WorkflowValidator`, restricted AST expression evaluator, `WorkflowDAGAdvancer`, `WorkflowStepRunner`), PostgreSQL `SKIP LOCKED` step queue & scheduler (`0017`–`0018`), `WorkflowEventDispatcher` wired to `MonitoringService`/`EventReplayService`, REST APIs (`/api/v1/workflows*`, `/api/v1/activities/nl-draft`), React Visual + Natural-Language Activity Builder & Trigger Management UI (`/activity-builder`) |
+Retail store managers juggle disconnected operational signals—daily sales shortfalls, empty shelves, delayed supplier deliveries, understaffed shifts, and overdue tasks. Traditional dashboards only show data passively, while unconstrained AI chatbots risk hallucinating operational metrics or triggering unsafe actions.
+
+This platform combines three capabilities inside one multi-tenant web application:
+
+1. **AI Assistance** — A LangGraph-orchestrated Copilot grounded strictly in deterministic store tools and persisted memory rather than LLM guesswork.
+2. **Operational Monitoring** — Automated checks across sales, stock, deliveries, staffing, and issue prioritization.
+3. **Controlled Automation** — A PostgreSQL-backed execution engine that runs routine actions autonomously while pausing high-impact actions (such as purchase orders) until a manager formally approves them.
+
+---
+
+## Key Features
+
+### 1. AI-Powered Store Assistant
+- 6-intent LangGraph workflow: `information_retrieval`, `analysis`, `planning`, `action`, `clarification`, and `out_of_domain`.
+- Deterministic business tool execution over simulated POS, ERP, WMS, HR, and Task Desk adapters.
+- Conversation persistence, owner-scoped personal preferences, and store-scoped operational memory (`/api/v1/memory/*`).
+- Structured action proposals separating read-only questions from state-changing actions.
+
+### 2. Operational Monitoring
+- Five implemented store monitoring activities:
+  - `MON-01` — Sales performance monitoring
+  - `MON-05` — Stock and shelf-availability monitoring
+  - `MON-07` — Supplier delivery monitoring
+  - `MON-09` — Shift staffing coverage monitoring
+  - `MON-10` — Cross-issue urgency prioritization
+- Pause/resume controls per store, finding lifecycle management (`open`, `acknowledged`, `resolved`, `dismissed`), and on-demand scans from the UI.
+
+### 3. Autonomous Task Execution
+- Five implemented autonomous activities: `AUT-11`, `AUT-12`, `AUT-13`, `AUT-22`, and `AUT-30`.
+- Dedicated background worker polling PostgreSQL jobs independently of the API server.
+- Per-store pause/resume controls, lease-based recovery, bounded retries, and manual reconciliation for uncertain outcomes.
+
+### 4. Human Approval and Governance
+- **Routine `[A]` actions** can execute automatically or after user confirmation within policy limits.
+- **High-impact `[H]` actions** (such as `AUT-12` / `AUT-13` and purchase orders) create a formal `HApprovalRequest` and wait on `/approvals` until a manager explicitly approves or rejects them.
+- Chat confirmation is intentionally separate from formal approval records.
+
+### 5. Workflow and Policy Engine *(Extensibility Infrastructure)*
+- Universal capability registry and deterministic policy engine evaluating execution permissions before mutating state.
+- Declarative JSON DAG workflow engine (`WorkflowValidator`, restricted AST condition evaluator, scheduler, and step runner) backed by PostgreSQL queues.
+- Underlying workflow and trigger APIs (`/api/v1/workflows/*`, `/api/v1/activities/nl-draft`) remain available as backend extensibility infrastructure. The visual Activity Builder UI is intentionally excluded from the primary Manager-facing navigation and demonstration flow.
+
+### 6. MCP Integration
+- Dynamic Streamable HTTP Model Context Protocol (MCP) registry for Administrators (`/mcp`).
+- Supports **both** stateless MCP `2026-07-28` and stateful `2025-03-26` / `2025-06-18` / `2025-11-25` servers (automatic fallback handshake with `Mcp-Session-Id`).
+- Discovered external tools default to **`pending_approval`**, **`inactive`**, and **`write`** classification (fail-closed) until explicitly governed by an Administrator.
+
+### 7. Multi-Tenant Security
+- Argon2id password hashing, short-lived JWT access tokens, and opaque refresh-token rotation with replay detection.
+- `Administrator` and `Manager` RBAC enforced server-side.
+- Organization- and store-level tenant isolation reinforced by PostgreSQL `FORCE ROW LEVEL SECURITY` (`app_runtime` role) and separate `analytics_readonly` ticket-based access.
+
+### 8. Audit Logging and Observability
+- Append-only business `audit_logs` with secret redaction and role/store visibility filtering.
+- Structured JSON logging with request, trace, and span IDs.
+- OpenTelemetry tracing and metrics across FastAPI, SQLAlchemy, HTTPX, background jobs, and workflows.
+- Optional Langfuse v4 tracing integration (disabled by default until configured with credentials).
+
+### 9. Administrator Capabilities
+- Multi-store selector scoped to the administrator's organization.
+- Manager provisioning, listing, and deactivation (`/users`).
+- External MCP server registration, validation, tool discovery, approval, activation, and config sync (`/mcp`).
+- Organization-wide audit log inspection and filtering (`/audit-logs`).
 
 ---
 
 ## System Architecture
 
 ```mermaid
-flowchart LR
-  User["Manager / Administrator"] --> UI["React + Vite Dashboard (:5173)"]
-  UI -->|"REST /api/v1/*"| API["FastAPI Backend (:8000)"]
-  API --> Auth["Auth & RBAC (JWT + Refresh Rotation)"]
-  API --> Copilot["CopilotService & LangGraph"]
-  Copilot --> LLM["GeminiLLMProvider / MockLLMProvider"]
-  Copilot --> Mem["MemoryService (Preferences + StoreMemory)"]
-  Copilot --> MCP["MCPToolService (Streamable HTTP + SSRF/Fernet)"]
-  Copilot --> Exec["CopilotToolExecutor & HApprovalService"]
-  API --> Mon["MonitoringService (MON-01, 05, 07, 09, 10)"]
-  API --> Auto["AutonomousExecutionService"]
-  Worker["AutonomousWorkerService CLI (SIGTERM + Recovery)"] -->|"SKIP LOCKED"| DB
-  Worker --> WF["Workflow Engine (Validator, DAG, Scheduler, NL Builder)"]
-  Worker --> Auto
-  API --> WF
-  API --> AnaSvc["AnalyticsService (Curated Views)"]
-  Mon -->|"monitoring.finding.created"| WF
-  WF --> CES["CapabilityExecutionService & PolicyEngine"]
-  CES --> Sim["Simulated Adapters (POS, ERP, WMS, HR, Task Desk)"]
-  Exec --> Sim
-  Mon --> Sim
-  Auto --> Sim
-  Auth -->|"security_ctx.* + set_context()"| DB[("PostgreSQL 16 (app_runtime + FORCE RLS)")]
-  Copilot --> DB
-  Mon --> DB
-  Auto --> DB
-  Sim --> DB
-  AnaSvc -->|"Single-use ticket + security_invoker"| AnaDB[("PostgreSQL 16 (analytics_readonly)")]
-  AnaDB -.->|"analytics.* views"| DB
-  DB --> Act["activity_definitions & activity_versions"]
-  DB --> Audit["Append-Only audit_logs"]
+flowchart TB
+  Users["Users<br/>(Administrator & Store Manager)"] --> Frontend["Frontend<br/>React 19 + TypeScript + Vite"]
+  Frontend -->|"/api/v1/*"| Backend["Backend API<br/>FastAPI + Auth / RBAC"]
+
+  Backend --> AI["AI & Business Logic<br/>LangGraph Copilot • Monitoring • Policy / Workflow Engine • MCP"]
+  AI --> Data["Data & Execution<br/>PostgreSQL 16 (FORCE RLS) • Background Worker • Simulated Systems"]
+
+  Backend -.-> Obs["Observability<br/>Structured JSON Logs & OpenTelemetry"]
+  Data -.-> Obs
+  Obs -.->|"Optional (off by default)"| Langfuse["Langfuse v4<br/>(requires credentials)"]
 ```
 
-- **Presentation Layer (`frontend/`)**: React 19 + TypeScript + Vite SPA proxying `/api`, `/health`, and `/ready` to FastAPI.
-- **API & Security Layer (`backend/src/app/api/`, `core/`, `db/security_context.py`)**: Enforces Argon2id password hashing, JWT + refresh-token rotation, `Administrator` vs `Manager` RBAC, and `security_ctx` authentication bootstrap (`authenticate_login`, `authenticate_session`, `authenticate_refresh_token`) plus transaction-scoped `security_ctx` context (`organization_id`, `store_id`, `actor_role`, `scope_mode`) for fail-closed tenant/store isolation.
-- **Database Isolation & Roles (`backend/alembic/versions/0009`–`0014`)**:
-  - **PostgreSQL `FORCE ROW LEVEL SECURITY` (`0011`)**: Enforced across tenant- and store-scoped tables so runtime queries only see rows matching the active transaction's `security_ctx`.
-  - **Dedicated Role Separation**: `app_runtime` (`DATABASE_URL`) handles normal runtime reads/writes under `FORCE RLS`; `analytics_readonly` (`ANALYTICS_DATABASE_URL`, `NOBYPASSRLS`, `NOINHERIT`, zero `app_runtime` membership) handles isolated analytics queries; schema migrations and cross-tenant maintenance use `MIGRATION_DATABASE_URL`.
-  - **Ticket-Based Analytics Isolation (`0012`, `AnalyticsService`)**: `AnalyticsService` issues single-use, short-lived `analytics_tickets` and executes queries over curated `analytics.*` `security_invoker` views on the dedicated `analytics_readonly` pool (fail-closed if `ANALYTICS_DATABASE_URL` is unset or reuses runtime/migration credentials).
-  - **Activity Definitions (`0013`)**: `activity_definitions` and `activity_versions` catalog the 10 seeded legacy `MON-*` and `AUT-*` activities.
-- **AI & Orchestration Layer (`copilot_*.py`)**: 6-intent LangGraph workflow (`information_retrieval`, `analysis`, `planning`, `action`, `clarification`, `out_of_domain`) with structural read/write tool separation, prompt-injection boundaries (`<untrusted_data>`), and `GeminiLLMProvider` (`gemini-3.5-flash-lite`) / `MockLLMProvider`.
-- **Execution, Approval & Persistence (`monitoring_*.py`, `autonomous_*.py`, `h_approval_service.py`)**: `[A]`-type actions execute within policy after confirmation; `[H]`-type actions (`AUT-12`, `AUT-13`) require formal approval on `/approvals` before mutating simulated ERP/WMS state; the PostgreSQL-backed worker (`run-execution-worker`) handles graceful `SIGTERM`/`SIGINT` shutdown, rollback-and-retry recovery, and claims jobs via `security_ctx.worker_claim_next_job` while preserving `lifecycle_stage` (`0014`), and all operations write to append-only `audit_logs`.
-- **Startup Configuration Validation (`backend/src/app/core/config.py`, `main.py`)**: `Settings.validate_startup()` validates PostgreSQL URL separation (`analytics_readonly` cannot reuse runtime/migration credentials) and enforces a non-default 32+ character `JWT_SECRET_KEY` and `ANALYTICS_DATABASE_URL` when `APP_ENV=production`.
+### How a Request Flows
+1. A **Manager** or **Administrator** interacts with the **React** dashboard, which calls `/api/v1/*` on **FastAPI** (proxied in development by Vite or in Docker by Nginx).
+2. FastAPI authenticates the JWT, sets transaction-scoped PostgreSQL `security_ctx` (`organization_id`, `store_id`, `actor_role`), and routes the request to the appropriate service layer.
+3. Read/analysis queries and Copilot messages invoke deterministic business adapters or approved read-only MCP tools; PostgreSQL `FORCE RLS` enforces tenant isolation at the database boundary.
+4. State-changing or high-impact requests create `ActionProposal` / `HApprovalRequest` records or enqueue jobs in PostgreSQL for the independent **background worker** to claim and process.
+5. Technical telemetry (structured logs, OpenTelemetry traces/metrics, and propagated trace IDs) flows separately from append-only business `audit_logs`.
 
 ---
 
-## Prerequisites
+## Technology Stack
 
-- **Python**: `3.11+` (`uv` recommended)
-- **Node.js**: `20+` and `npm`
-- **PostgreSQL**: `15+` running locally on `localhost:5432` (verified on PostgreSQL `16.15`)
-- **Gemini API Key**: Required for live AI Copilot chat (`GEMINI_API_KEY` in `backend/.env`). If unset, the API returns an actionable `502` (`"Gemini API key is not configured."`).
+| Technology | Purpose |
+|---|---|
+| **React 19, TypeScript 5.7, Vite 6** | Single-page supervisor dashboard with self-hosted Inter Variable font |
+| **Tailwind CSS v4** | Utility-first styling and shared typography tokens |
+| **TanStack Query v5** | Server-state caching, invalidation, and mutation lifecycle feedback |
+| **FastAPI, Python 3.11+, Pydantic v2** | REST API, dependency injection, request/response validation |
+| **PostgreSQL 16** | Primary relational store, `FORCE ROW LEVEL SECURITY`, job queue, audit logs |
+| **SQLAlchemy 2.0, Alembic** | ORM, transaction management, schema migrations (`0001`–`0018`) |
+| **LangGraph & Google Gemini (`google-genai`)** | 6-intent conversational Copilot orchestration and LLM provider (`MockLLMProvider` for tests) |
+| **MCP (Streamable HTTP)** | Dynamic integration with external tool servers (`2026-07-28` and `2025-x`) |
+| **OpenTelemetry & JSON Logging** | Request/trace/span correlation, tracing, and metrics |
+| **Langfuse v4** *(optional)* | Optional LLM trace export sharing the OpenTelemetry `TracerProvider` |
+| **Docker & Docker Compose** | Containerized local stack (PostgreSQL, migrate, backend, worker, Nginx frontend) |
+| **Pytest, Vitest, Ruff, Mypy** | Backend/frontend tests, linting, and strict static type checking |
 
----
-
-## 1. Environment & Database Setup
-
-### PostgreSQL Role Provisioning (Local Development)
-
-Before running Alembic migrations, create the `store_manager` database (and `store_manager_test` for tests) and provision the restricted `app_runtime` and `analytics_readonly` roles using `backend/scripts/provision_local_db_roles.sql` as a PostgreSQL superuser:
-
-```bash
-psql "$MIGRATION_DATABASE_URL" \
-  -v app_runtime_password="'<STRONG_LOCAL_RUNTIME_PASSWORD>'" \
-  -v analytics_readonly_password="'<STRONG_LOCAL_ANALYTICS_PASSWORD>'" \
-  -f backend/scripts/provision_local_db_roles.sql
-```
-
-This script idempotently provisions `app_runtime` (`NOBYPASSRLS`) and `analytics_readonly` (`NOBYPASSRLS`, `NOINHERIT`, zero `app_runtime` membership). Schema and view grants are applied by Alembic migrations (`0008`, `0011`, `0012`).
-
-### Backend Environment
-
-```bash
-cd backend
-uv venv .venv
-uv pip install --python .venv/bin/python -e ".[dev]"
-cp .env.example .env
-```
-
-Edit `backend/.env` and configure local values (never commit `.env` or real credentials):
-- `MIGRATION_DATABASE_URL`: PostgreSQL schema-owner connection (e.g., `postgresql+psycopg://postgres:<PASSWORD>@localhost:5432/store_manager`)
-- `DATABASE_URL`: Restricted runtime connection using `app_runtime` (e.g., `postgresql+psycopg://app_runtime:<RUNTIME_PASSWORD>@localhost:5432/store_manager`)
-- `ANALYTICS_DATABASE_URL`: Dedicated isolated analytics connection using `analytics_readonly` (e.g., `postgresql+psycopg://analytics_readonly:<ANALYTICS_PASSWORD>@localhost:5432/store_manager`). Must use a distinct role from `DATABASE_URL` and `MIGRATION_DATABASE_URL`; never falls back to runtime credentials.
-- `JWT_SECRET_KEY`: Random 32+ byte secret
-- `BOOTSTRAP_ADMIN_PASSWORD` & `DEMO_MANAGER_PASSWORD`: Local demo passwords
-- `GEMINI_API_KEY`: Your Google Gemini API key (`GEMINI_MODEL=gemini-3.5-flash-lite`)
-
-> [!NOTE]
-> **Local Development vs. Production Deployment**: `backend/scripts/provision_local_db_roles.sql`, `.env` files, and `seed-demo` are intended **only for local development and testing**. Production deployments should provision `app_runtime` and `analytics_readonly` via infrastructure-as-code, inject credentials from a secrets manager, enforce TLS (`sslmode=require`), and keep `APP_ENV=production` with `seed-demo` disabled.
-
-### Alembic Migrations
-
-Apply all Alembic migrations (`0001` through `0018`) using `MIGRATION_DATABASE_URL`:
-
-```bash
-cd backend
-.venv/bin/alembic upgrade head
-```
-
-### Bootstrap Admin & Seed Demo Data
-
-```bash
-cd backend
-.venv/bin/python -m app.cli bootstrap-admin
-.venv/bin/python -m app.cli seed-demo
-```
-
-- `bootstrap-admin` creates the initial `Administrator` (`BOOTSTRAP_ADMIN_EMAIL`, default `admin@example.com` in `org-primary`) using `MIGRATION_DATABASE_URL`.
-- `seed-demo` (`development` / `demo` / `test` only) idempotently seeds `demo-org`, `STORE-001` (`FreshMart Flagship Store #001`), 2 warehouses, 20 SKUs, 7 employees, 14+ days of sales/targets, and `manager@demo.example.com` (`Manager`).
+*Note: Redis, Celery, and external vector databases are not used in this project; queuing and scheduling are backed directly by PostgreSQL.*
 
 ---
 
-## 2. Starting the Application
+## Application Screens and User Roles
 
-### Option A — Local Processes (Development)
+| Route | Screen | Roles | Purpose |
+|---|---|---|---|
+| `/login` | Sign-In | Public | Email/password authentication |
+| `/` | Store Overview | Manager, Admin | Daily sales, stock, staffing, issue summary, pause/resume controls |
+| `/copilot` | AI Copilot | Manager, Admin | Conversational store assistant and action proposals |
+| `/approvals` | Approvals | Manager, Admin | Formal `HApprovalRequest` queue (approve/reject) |
+| `/tasks` | Tasks & Progress | Manager, Admin | Automated job progress, store tasks, maintenance requests, alerts |
+| `/monitoring` | Store Monitoring | Manager, Admin | Automated findings (`MON-01/05/07/09/10`) and on-demand scans |
+| `/audit-logs` | Audit Logs | Manager, Admin | Append-only operational and security activity log |
+| `/mcp` | Connected Systems (MCP) | **Admin only** | Register/validate MCP servers, discover/approve/activate tools |
+| `/users` | User Management | **Admin only** | Provision, list, and deactivate Manager accounts |
 
-Run each component in its own terminal:
+- **Manager**: Scoped to one assigned store; cannot access `/mcp`, `/users`, or other stores.
+- **Administrator**: Scoped to their organization; can switch between stores in their organization, manage users, govern MCP integrations, and view organization-wide audit logs.
+- **Activity Builder**: Backend workflow APIs and unrouted UI source files remain in the repository for extensibility, but Activity Builder is intentionally removed from the Manager-facing sidebar and routing (`/activity-builder` redirects to `/`).
 
-### Terminal 1 — Backend API (`http://127.0.0.1:8000`)
+---
+
+## AI Copilot Architecture
+
+The Copilot ([`backend/src/app/services/copilot_graph.py`](backend/src/app/services/copilot_graph.py)) is designed to answer operational questions accurately without letting the LLM fabricate store figures:
+
+- **Guardrail & Intent Node**: Deterministic regex checks in `copilot_guardrails.py` block prompt-injection markers and excluded activities before the LLM classifies the message into one of 6 intents (`information_retrieval`, `analysis`, `planning`, `action`, `clarification`, `out_of_domain`).
+- **Provider Abstraction**: Uses `GeminiLLMProvider` (default model `gemini-3.5-flash-lite`) in live mode and `MockLLMProvider` for deterministic unit tests.
+- **Structural Read/Write Tool Separation**: `CopilotToolCatalog` queries built-in simulated adapters plus only **approved, active, healthy** MCP tools, splitting them into separate `read_tools` and `write_tools` pools. Read-only intents cannot see or call write tools.
+- **Controlled Proposals**: Write operations produce persisted `ActionProposal` records (and formal `HApprovalRequest` records for `[H]` actions) rather than mutating business tables inline during chat.
+- **Prompt-Injection Boundaries**: External records and MCP tool outputs are serialized inside `<untrusted_data>` delimiters before returning to the model.
+- **Conversation & Memory Persistence**: Conversations, messages, personal preferences, and store-scoped memories are persisted in PostgreSQL under RLS.
+
+---
+
+## Security and Governance
+
+- **Authentication**: Argon2id password hashes, short-lived JWT access tokens (`ACCESS_TOKEN_TTL_MINUTES`, default `15`), and opaque refresh tokens (`REFRESH_TOKEN_TTL_DAYS`, default `7`) rotated on each refresh with replay detection.
+- **Authorization & Tenant Isolation**: Server-side RBAC dependencies (`require_admin`, `require_store_access`) plus transaction-scoped `security_ctx` bootstrap and **PostgreSQL `FORCE ROW LEVEL SECURITY`** across tenant/store tables.
+- **Database Role Separation**:
+  - `MIGRATION_DATABASE_URL` — schema owner for Alembic migrations and bootstrap/seed CLI commands.
+  - `DATABASE_URL` (`app_runtime`) — restricted runtime role (`NOBYPASSRLS`) used by FastAPI and the worker.
+  - `ANALYTICS_DATABASE_URL` (`analytics_readonly`) — isolated read-only role for ticket-based `analytics.*` views (no fallback to runtime credentials).
+- **MCP SSRF & Credential Protection**:
+  - URL validator blocks embedded credentials, metadata IPs, and private/loopback networks by default (`MCP_ALLOW_PRIVATE_NETWORKS=false`).
+  - DNS resolution pins resolved IPs while preserving `Host` and TLS SNI; HTTP redirects are disabled.
+  - Write-only Bearer secrets are encrypted at rest with Fernet (`MCP_CREDENTIALS_ENCRYPTION_KEY`) with key-rotation support.
+- **Audit Logging**: Append-only `audit_logs` records security, login, approval, monitoring, autonomous execution, and MCP events with recursive secret redaction.
+
+---
+
+## Autonomous Execution and Workflow Processing
+
+- **Monitoring vs. Autonomous Execution**: Monitoring (`MON-*`) detects and prioritizes issues without mutating operational records. Autonomous execution (`AUT-*`) processes eligible actions within deterministic policy rules.
+- **Capability Registry & Policy Engine**: Capabilities declare metadata, risk level, and schemas; the deterministic `PolicyEngine` evaluates rules before executing internal or external capabilities.
+- **PostgreSQL-Backed Job Queue**: Both autonomous execution jobs and workflow steps are queued in PostgreSQL tables and processed by the independent worker CLI (`python -m app.cli run-execution-worker`).
+- **Concurrency Safety**: Workers claim queued work using PostgreSQL `FOR UPDATE SKIP LOCKED` with lease timeouts, preventing multiple worker instances from double-claiming the same job while supporting crash recovery and bounded retries.
+- **Formal Human Approval**: High-impact actions pause in `awaiting_approval` until a manager approves them on `/approvals`, which re-queues execution for the worker rather than running mutations inline from the HTTP request.
+
+---
+
+## Observability
+
+The observability layer (`backend/src/app/observability/`) is built separately from business audit logs:
+
+- **Business audit logs** (`audit_logs`) answer *who did what business action and what the outcome was* (visible to users/admins in `/audit-logs`).
+- **Technical observability** answers *how the system behaved*:
+  - Structured JSON logging (`LOG_FORMAT=json`, `LOG_LEVEL=INFO`) enriched with `request_id`, `trace_id`, and `span_id`.
+  - OpenTelemetry tracing and metrics (`OTEL_ENABLED=true`, optional OTLP export via `OTEL_EXPORTER_OTLP_ENDPOINT`) across FastAPI, SQLAlchemy, HTTPX, the worker loop, and workflows.
+  - Trace context propagation across queued background jobs and workflow steps (`propagation.py`).
+  - Automatic redaction of sensitive keys and payloads (`redaction.py`); AI prompt/output capture is off by default (`OBSERVABILITY_CAPTURE_AI_CONTENT=false`).
+  - **Optional Langfuse v4 integration** (`LANGFUSE_ENABLED=false` by default): shares the active OpenTelemetry `TracerProvider` when enabled with `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`. Live export to Langfuse Cloud/self-hosted requires real credentials and is not active by default.
+
+---
+
+## Demo Environment
+
+When `seed-demo` is executed (strictly restricted to `APP_ENV` in `development`, `demo`, or `test`), it idempotently seeds **simulated** supermarket operational data inside `demo-org`:
+
+- **Organization**: `demo-org` (*Demo Supermarket Organization*)
+- **Store**: `STORE-001` (*FreshMart Flagship Store #001*)
+- **Warehouses**: 2 (`WH-001` Main Backroom, `WH-002` Secondary Overflow)
+- **Catalog & Staff**: 20 SKUs (`SKU-001`–`SKU-020`), 7 employees (`EMP-001`–`EMP-007`)
+- **Operational Data**: 14 days of sales history, simulated clock, POS targets, ERP suppliers/PO/PR, WMS inventory balances, HR shifts, Task Desk items, and initial policy records
+- **Demo Accounts** *(no passwords stored in source code)*:
+  - **Manager**: `manager@demo.example.com` (password read from `DEMO_MANAGER_PASSWORD` in `.env`)
+  - **Administrator**: configured by `BOOTSTRAP_ADMIN_EMAIL` (default `admin@example.com`, password read from `BOOTSTRAP_ADMIN_PASSWORD` in `.env`)
+
+> **Tip for local demos**: `bootstrap-admin` defaults `BOOTSTRAP_ORG_CODE` to `org-primary` in `.env.example`. Set `BOOTSTRAP_ORG_CODE=demo-org` and `BOOTSTRAP_ORG_NAME="Demo Supermarket Organization"` in your local `.env` before running `bootstrap-admin` so the Administrator belongs to the same organization as the seeded `STORE-001` demo store.
+
+All POS, ERP, WMS, HR, and Task Desk integrations run against **simulated PostgreSQL-backed adapters**, not live third-party retail systems.
+
+---
+
+## Getting Started
+
+### Prerequisites
+- **Docker & Docker Compose** *(recommended)*, or **Python 3.11+**, **Node.js 20+**, and **PostgreSQL 15+** for running natively
+- Optional **Gemini API key** (`GEMINI_API_KEY`) for live AI Copilot chat
+
+### Option A — Docker Compose (Recommended)
+
+1. **Clone and configure environment variables**:
+   ```bash
+   git clone <repository-url>
+   cd autonomous-store-manager
+   cp .env.example .env
+   ```
+   Edit `.env` to set strong local values for `POSTGRES_PASSWORD`, `APP_RUNTIME_PASSWORD`, `ANALYTICS_READONLY_PASSWORD`, `JWT_SECRET_KEY` (32+ random characters), `BOOTSTRAP_ADMIN_PASSWORD`, `DEMO_MANAGER_PASSWORD`, and optional `GEMINI_API_KEY`. For local demo alignment, also set `BOOTSTRAP_ORG_CODE=demo-org`.
+
+2. **Start the stack** (`postgres`, `migrate`, `backend`, `worker`, `frontend`):
+   ```bash
+   docker compose up --build -d
+   ```
+   The one-shot `migrate` service automatically runs `alembic upgrade head` before `backend` and `worker` start. *(If local PostgreSQL already uses port `5432`, set `POSTGRES_PORT=5433` in `.env`.)*
+
+3. **Provision initial Admin and optional demo data**:
+   ```bash
+   docker compose run --rm backend python -m app.cli bootstrap-admin
+   docker compose run --rm backend python -m app.cli seed-demo
+   ```
+
+4. **Check services**:
+   ```bash
+   docker compose ps
+   docker compose logs -f backend worker
+   ```
+   - **Frontend Dashboard**: `http://localhost:5173`
+   - **Backend Health / Readiness**: `http://localhost:8000/health` and `http://localhost:8000/ready`
+   - **OpenAPI Docs**: `http://localhost:8000/docs`
+   - **Worker**: Runs `python -m app.cli run-execution-worker --poll-interval 2.0` as an independent polling process (no HTTP healthcheck).
+
+5. **Stop the application**:
+   ```bash
+   docker compose down
+   ```
+   *(Add `-v` only if you intentionally want to delete the `postgres_data` volume.)*
+
+### Option B — Local Processes (Development)
 
 ```bash
+# Terminal 1 — Backend API (after provisioning DB roles & running alembic upgrade head)
 cd backend
 .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-```
 
-### Terminal 2 — Autonomous Execution Worker (optional for background H/A-type jobs)
-
-```bash
+# Terminal 2 — Background Worker
 cd backend
 .venv/bin/python -m app.cli run-execution-worker --poll-interval 2.0
-```
 
-### Terminal 3 — Frontend Dashboard (`http://127.0.0.1:5173`)
-
-```bash
+# Terminal 3 — Frontend SPA (proxies /api, /health, /ready to :8000)
 cd frontend
 npm install
 npm run dev -- --host 127.0.0.1 --port 5173
 ```
 
-Vite proxies `/api`, `/health`, and `/ready` to `http://localhost:8000` by default (`frontend/vite.config.ts`). Override `VITE_API_BASE_URL` if hosting the API elsewhere.
+> **Development vs. Production**: `.env` files, `seed-demo`, and `backend/scripts/provision_local_db_roles.sql` are intended strictly for local development and demos. Production deployments require `APP_ENV=production`, a secrets manager, TLS (`sslmode=require`), distinct `app_runtime` and `analytics_readonly` roles, and `ANALYTICS_DATABASE_URL` configured (validated at startup by `Settings.validate_startup()`).
 
-### Option B — Docker Compose
+---
 
-The repository includes `docker-compose.yml`, `backend/Dockerfile`, `frontend/Dockerfile`, `frontend/nginx.conf`, and `docker/postgres/init-roles.sh` for running PostgreSQL 16 (persistent volume `postgres_data`), one-shot Alembic migration (`migrate`), FastAPI (`backend`), the autonomous worker (`worker`), and the Nginx-served React SPA (`frontend`):
+## Project Structure
 
-```bash
-cp .env.example .env
-# Edit .env with local passwords, JWT_SECRET_KEY, and optional GEMINI_API_KEY
-docker compose up --build -d
-
-# One-time Admin bootstrap & optional local demo seed (development/demo/test only)
-docker compose run --rm backend python -m app.cli bootstrap-admin
-docker compose run --rm backend python -m app.cli seed-demo
-
-# Check status and logs
-docker compose ps
-docker compose logs -f backend worker
+```text
+autonomous-store-manager/
+├── backend/
+│   ├── alembic/versions/        # Database migrations (0001–0018)
+│   ├── scripts/                 # Local DB role provisioning & demo smoke script
+│   ├── src/app/
+│   │   ├── adapters/            # LLM (Gemini/Mock), MCP Streamable HTTP, simulated retail systems
+│   │   ├── api/v1/              # FastAPI routers (/auth, /stores, /copilot, /monitoring, /mcp, ...)
+│   │   ├── core/                # Settings validation, JWT/Argon2 security, RBAC dependencies
+│   │   ├── db/                  # SQLAlchemy session factories & transaction security_ctx helpers
+│   │   ├── models/              # ORM models (tenants, POS/ERP/WMS/HR, Copilot, workflows, MCP)
+│   │   ├── observability/       # JSON logging, OpenTelemetry, trace propagation, redaction, Langfuse
+│   │   ├── repositories/        # Data-access layer
+│   │   ├── schemas/             # Pydantic request/response contracts
+│   │   └── services/            # Business logic, LangGraph Copilot, monitoring, policy, workflows
+│   └── tests/                   # Unit & PostgreSQL integration tests
+├── docker/postgres/             # PostgreSQL role initialization script
+├── frontend/
+│   ├── src/
+│   │   ├── api/                 # Typed REST client modules
+│   │   ├── components/          # Shared UI (Button, ConfirmModal, layout, badges, errors)
+│   │   ├── context/             # Auth, Store, and accessible Toast notification providers
+│   │   ├── pages/               # Dashboard screens (Overview, Copilot, Approvals, Tasks, MCP, ...)
+│   │   └── utils/               # Display formatting helpers
+│   └── tests/                   # Vitest + React Testing Library suites
+├── docs/                        # Architecture notes and QA reports
+├── docker-compose.yml           # Full local multi-container stack
+└── README.md
 ```
 
-> [!NOTE]
-> `docker compose` automatically runs `alembic upgrade head` via the `migrate` service before `backend` and `worker` start. If PostgreSQL is already running locally on port `5432`, set `POSTGRES_PORT=5433` in `.env` (or before `docker compose up`). Stop with `docker compose down` (add `-v` only if you explicitly want to delete the `postgres_data` volume).
-
 ---
 
-## 3. Health Checks & Demo Accounts
+## Testing and Quality
 
-- **Liveness**: `GET http://127.0.0.1:8000/health` → `{"status":"ok"}`
-- **Readiness**: `GET http://127.0.0.1:8000/ready` → `{"status":"ready","database":"ok"}`
-- **OpenAPI Docs**: `http://127.0.0.1:8000/docs`
-- **Dashboard UI**: `http://127.0.0.1:5173/login`
-
-### Demo Accounts (passwords configured in `backend/.env`)
-
-- **Manager** (`STORE-001`, `demo-org`): `manager@demo.example.com` (password: `DEMO_MANAGER_PASSWORD`)
-- **Administrator** (`org-primary`): `admin@example.com` (password: `BOOTSTRAP_ADMIN_PASSWORD`)
-
----
-
-## 4. Shutdown
-
-Press `Ctrl+C` in each terminal (Frontend, Worker, Backend). All operational state, monitoring findings, approvals, memories, and audit logs remain persisted in PostgreSQL.
-
----
-
-## 5. Workflow Engine, Activity Builder & Demo Sequence
-
-### Workflow Engine & Activity Builder (`/activity-builder`)
-- **Declarative JSON DAG**: No arbitrary Python, JavaScript, or SQL execution; conditions are validated and evaluated with a restricted AST allowlist (`workflow_expression.py`).
-- **Natural-Language Builder** (`POST /api/v1/activities/nl-draft`): Uses the configured `LLMProvider` (`GeminiLLMProvider` / structured Pydantic output) grounded in `CapabilityRegistryService.list_for_planner()`. Generated workflows are always saved as **drafts** and never auto-published or auto-executed.
-- **Visual Activity Builder & Trigger Management**: Add/connect/edit `capability` and `condition` nodes, save drafts, run deterministic validation, publish immutable versions, create `manual`/`schedule`/`business_event` triggers, and view recent executions.
-- **Worker-Queued Execution & H-Approval Resumption**: `AutonomousWorkerService.run_loop()` runs legacy `AUT-*` jobs, `WorkflowSchedulerService.run_tick()`, and `run_workflow_step_once()`. Manager approval via `HApprovalService` re-queues the step rather than executing inline from the API.
-
-### Live Demo Sequence (11 Steps)
-1. **Manager login** at `http://127.0.0.1:5173/login` (`manager@demo.example.com`).
-2. **Copilot natural-language questions** on `/copilot` (e.g., sales summary, low-stock checks).
-3. **Monitoring activities** on `/monitoring` (`MON-01`, `MON-05`, `MON-07`, `MON-09`, `MON-10`).
-4. **Autonomous activities** on `/tasks` (`AUT-11`, `AUT-12`, `AUT-13`, `AUT-22`, `AUT-30`).
-5. **Human approval & execution** on `/approvals` (`AUT-12` / `AUT-13` / workflow `create_purchase_order`).
-6. **Natural-language workflow generation** on `/activity-builder` (e.g., low-stock check & ticket workflow).
-7. **Visual Activity Builder**: add/connect/configure `capability` and `condition` nodes.
-8. **Validation & publishing**: Save Draft → Validate (`WorkflowValidator`) → explicit Publish.
-9. **Trigger management**: create `schedule` (cron + `simulated`/`wall_utc` clock) or `business_event` triggers and toggle enable/disable.
-10. **Workflow execution history**: inspect runs and step statuses in the Trigger Management panel or via `GET /api/v1/workflows/executions`.
-11. **Four reference workflows**:
-    - *Low-Stock Replenishment* (`internal.wms.list_inventory` → `internal.task_desk.create_ticket` → `internal.wms.replenish_shelf`) — **Executable end-to-end**.
-    - *Expiry Monitoring & Escalation* (`internal.wms.list_expiring_batches`) — **Safely rejected at validation/publish** (capability not yet seeded).
-    - *Human Approval* (`internal.erp.create_purchase_order`) — **Executable end-to-end** (pauses at `awaiting_approval`, resumes via worker after manager approval).
-    - *Conditional Branching* (`internal.wms.list_inventory` → conditional branches → `any_completed` join) — **Executable end-to-end** with condition/implemented capability steps.
-
-### Known Limitations
-- **Implemented Internal Capability Handlers**: `internal.wms.list_inventory`, `internal.wms.replenish_shelf`, `internal.task_desk.create_ticket`, `internal.pos.get_daily_summary`, and `internal.erp.create_purchase_order` have active handlers in `CapabilityExecutionService._execute_internal`.
-- **Seeded Without Internal Handlers (fail safely)**: `internal.erp.list_purchase_orders`, `internal.hr.get_coverage_report`, `internal.monitoring.rank_unresolved_issues`, `internal.wms.transfer_stock`, `internal.task_desk.escalate_task`, and `platform.h_approval.request`.
-- **Unseeded Reference Example Keys (rejected at validation)**: `internal.wms.list_expiring_batches`, `internal.notifications.send`, and `internal.erp.create_purchase_requisition`.
-- **Trigger Management UI vs. Edit API**: The Trigger Management UI supports creating triggers and enabling/disabling existing triggers. Editing cron expressions and event filters on an existing trigger is currently available through the `PATCH /api/v1/workflows/triggers/{id}` API only.
-- **Docker Worker Healthcheck**: The `worker` service intentionally disables a Docker HTTP healthcheck (`healthcheck: { disable: true }`) because it is an independent polling CLI process (`python -m app.cli run-execution-worker --poll-interval 2.0`), not an HTTP server. It relies on `restart: unless-stopped` and lease-based recovery.
-- **Intentionally Deferred Features**: Real-time voice interfaces, RAG pipelines, and Kubernetes manifests are out of scope for Phases 0–4.
-
----
-
-## 6. Quality & Test Commands
-
-### PostgreSQL Test Database Requirements
-
-Backend integration tests require a local PostgreSQL test database whose name contains `test` (e.g., `store_manager_test` on `localhost:5432`) migrated to head (`0018_workflow_scheduler_ctx`):
-- `TEST_DATABASE_URL`: PostgreSQL owner/migration URL for the test DB (never set `APP_ENV=production`).
-- `TEST_RUNTIME_DATABASE_URL`: Non-superuser `app_runtime` (`NOBYPASSRLS`) URL for the test DB (used by `runtime_db_session` RLS tests).
-- `TEST_ANALYTICS_DATABASE_URL`: Non-superuser `analytics_readonly` (`NOBYPASSRLS`, `NOINHERIT`, zero `app_runtime` membership) URL for the test DB (used by `analytics_db_session` isolation tests).
-
-### Backend Checks & Tests
-
+### Backend
 ```bash
 cd backend
 
-# Lint (source, tests, and smoke script; excludes pre-existing migration E501 formatting)
+# Lint and strict type checking
 .venv/bin/ruff check src tests scripts/smoke_test_demo.py
-
-# Strict type checking
 .venv/bin/mypy src/app
 
-# Backend unit tests (no PostgreSQL required)
+# Unit tests (no PostgreSQL required)
 .venv/bin/pytest tests/unit -v
 
-# Backend integration tests (against local PostgreSQL test DB)
-TEST_DATABASE_URL="postgresql+psycopg://<OWNER_USER>:<PASSWORD>@localhost:5432/store_manager_test" \
-TEST_RUNTIME_DATABASE_URL="postgresql+psycopg://app_runtime:<RUNTIME_PASSWORD>@localhost:5432/store_manager_test" \
-TEST_ANALYTICS_DATABASE_URL="postgresql+psycopg://analytics_readonly:<ANALYTICS_PASSWORD>@localhost:5432/store_manager_test" \
+# Integration tests (requires an isolated PostgreSQL test DB migrated to head)
+TEST_DATABASE_URL="postgresql+psycopg://<OWNER>:<PASS>@localhost:5432/store_manager_test" \
+TEST_RUNTIME_DATABASE_URL="postgresql+psycopg://app_runtime:<PASS>@localhost:5432/store_manager_test" \
+TEST_ANALYTICS_DATABASE_URL="postgresql+psycopg://analytics_readonly:<PASS>@localhost:5432/store_manager_test" \
 .venv/bin/pytest tests/integration -v
 ```
 
-### Frontend Checks & Tests
+*(Never run integration tests against the main demo database; use a dedicated test database whose name contains `test`.)*
 
+### Frontend
 ```bash
 cd frontend
 npm test
@@ -284,17 +349,22 @@ npx tsc --noEmit
 npm run build
 ```
 
-### Repeatable Demo Smoke Tests
+---
 
-Against a running backend (`http://127.0.0.1:8000`):
+## Current Limitations and Future Scope
 
-```bash
-cd backend
-.venv/bin/python scripts/smoke_test_demo.py \
-  --base-url http://127.0.0.1:8000 \
-  --email manager@demo.example.com \
-  --password "$DEMO_MANAGER_PASSWORD"
-```
+- **Simulated retail systems**: POS, ERP, WMS, HR, and Task Desk use PostgreSQL-backed simulated adapters rather than live external retail ERP/POS vendors.
+- **External MCP servers**: Streamable HTTP MCP servers (`2026-07-28` and `2025-x`) are supported; local `stdio` CLI MCP servers are intentionally excluded. Some admin controls (such as overriding MCP tool `read_only`/`write` classification via `PATCH /api/v1/mcp/tools/{id}/classification` and editing existing workflow trigger cron/event filters via `PATCH /api/v1/workflows/triggers/{id}`) are currently API-only.
+- **Copilot domain guardrails & external MCP tools**: The intent classifier prioritizes core supermarket operations and may classify unrelated external MCP requests (such as software documentation wikis) as `out_of_domain`.
+- **Langfuse live export**: Optional Langfuse v4 integration is wired into the codebase and disabled by default (`LANGFUSE_ENABLED=false`); live export requires configured credentials and is not verified against a live Langfuse instance in this repository.
+- **Intentionally deferred**: RAG/document retrieval pipelines, real-time voice interfaces, and Kubernetes deployment manifests are not implemented.
 
-Add `--include-writes` to also create and validate draft records for the four reference workflows, and `--include-llm` to exercise live Gemini Copilot and NL Activity Builder endpoints.
+---
 
+## Engineering Highlights
+
+- **Defense-in-depth multi-tenancy**: Combines server-side RBAC, transaction-scoped `security_ctx`, PostgreSQL `FORCE ROW LEVEL SECURITY`, and an isolated `analytics_readonly` database role.
+- **Safe AI tool execution**: Structural separation of `read_tools` and `write_tools`, formal `HApprovalRequest` gating for high-impact actions, and `<untrusted_data>` wrapping for prompt-injection defense.
+- **Protocol-flexible governed MCP**: Supports both stateless `2026-07-28` and stateful `2025-x` Streamable HTTP servers with DNS-pinned SSRF protection, Fernet encryption at rest, and fail-closed `pending_approval` + `write` defaults.
+- **Reliable background execution**: Independent worker process using PostgreSQL `FOR UPDATE SKIP LOCKED`, lease recovery, bounded retries, and propagated OpenTelemetry trace context.
+- **Manager-friendly UX**: Self-hosted **Inter Variable** typography, clear visual hierarchy, accessible `aria-live` toast notifications, and reusable `Button` components with action-specific loading labels and duplicate-submission protection.
