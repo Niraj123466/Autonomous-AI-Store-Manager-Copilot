@@ -158,6 +158,17 @@ class AnalyticsService:
                 details=audit_details,
             )
         app_db.commit()
+        # Re-establish the caller's transaction-scoped RLS context after committing the ticket
+        # so subsequent queries on app_db (e.g., comparison queries, conversation persistence)
+        # remain authorized under app_runtime + FORCE ROW LEVEL SECURITY.
+        security_context.set_security_context(
+            app_db,
+            organization_id=ctx.organization_id,
+            store_id=None if ctx.role == "Administrator" else ctx.store_id,
+            actor_role=ctx.role,
+            scope_mode="org_wide" if ctx.role == "Administrator" else "store",
+            actor_user_id=ctx.user_id,
+        )
 
         factory = analytics_session_factory or get_analytics_session_factory(
             settings=self._settings
