@@ -1,6 +1,7 @@
 """Deterministic parameterized SQL compiler for validated analytics queries."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.services.analytics_query_validator import ValidatedAnalyticsQuery
@@ -165,4 +166,153 @@ def compile_analytics_query(validated: ValidatedAnalyticsQuery) -> CompiledAnaly
             "limit": validated.limit,
         },
     )
+
+
+def compile_comparison_query(
+    validated: ValidatedAnalyticsQuery,
+) -> CompiledAnalyticsQuery | None:
+    """Compile the companion comparison-period query when validated.comparison_range is set."""
+    comp_range = validated.comparison_range
+    if comp_range is None:
+        return None
+    fn_window = (
+        (comp_range.start_date, comp_range.end_date)
+        if validated.dataset.is_function
+        else None
+    )
+    comp_validated = replace(
+        validated,
+        date_range=comp_range,
+        comparison_range=None,
+        function_window=fn_window,
+    )
+    compiled = compile_analytics_query(comp_validated)
+    return replace(
+        compiled,
+        safe_audit_metadata={
+            **compiled.safe_audit_metadata,
+            "comparison_period": True,
+        },
+    )
+
+
+def _to_decimal(value: Any) -> Decimal | None:
+    """Convert numeric database values cleanly to Decimal without float drift."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, Decimal):
+        return value
+    if isinstance(value, (int, float)):
+        return Decimal(str(value))
+    if isinstance(value, str):
+        try:
+            return Decimal(value)
+        except InvalidOperation:
+            return None
+    return None
+
+
+def _metric_delta(
+    current_val: Any, previous_val: Any
+) -> dict[str, str | None]:
+    """Compute exact absolute and percentage change with safe zero-denominator handling."""
+    cur_dec = _to_decimal(current_val)
+    prev_dec = _to_decimal(previous_val)
+    if cur_dec is None or prev_dec is None:
+        return {
+            "current": str(cur_dec) if cur_dec is not None else None,
+            "previous": str(prev_dec) if prev_dec is not None else None,
+            "delta": None,
+            "pct_change": None,
+        }
+    delta = cur_dec - prev_dec
+    pct_change: str | None = None
+    if prev_dec != Decimal("0"):
+        pct_change = str(((delta / prev_dec) * Decimal("100")).quantize(Decimal("0.01")))
+    return {
+        "current": str(cur_dec),
+        "previous": str(prev_dec),
+        "delta": str(delta),
+        "pct_change": pct_change,
+    }
+
+
+def _row_has_data(row: dict[str, Any] | None, metric_aliases: list[str]) -> bool:
+    if not row:
+        return False
+    return any(row.get(alias) is not None for alias in metric_aliases)
+
+
+def build_comparison_payload(
+    validated: ValidatedAnalyticsQuery,
+    *,
+    current_rows: list[dict[str, Any]],
+    previous_rows: list[dict[str, Any]],
+    previous_truncated: bool,
+) -> dict[str, Any]:
+    """Build deterministic period-over-period comparison data for synthesis and metadata."""
+    assert validated.date_range is not None
+    assert validated.comparison_range is not None
+    dims = list(validated.dimensions)
+    metric_aliases = [m.alias for m in validated.metrics]
+
+    payload: dict[str, Any] = {
+        "current_period": {
+            "start_date": validated.date_range.start_date.isoformat(),
+            "end_date": validated.date_range.end_date.isoformat(),
+        },
+        "comparison_period": {
+            "start_date": validated.comparison_range.start_date.isoformat(),
+            "end_date": validated.comparison_range.end_date.isoformat(),
+        },
+        "previous_rows": previous_rows,
+        "previous_row_count": len(previous_rows),
+        "previous_truncated": previous_truncated,
+    }
+
+    if not dims:
+        cur_row = current_rows[0] if current_rows else None
+        prev_row = previous_rows[0] if previous_rows else None
+        payload["current_has_data"] = _row_has_data(cur_row, metric_aliases)
+        payload["previous_has_data"] = _row_has_data(prev_row, metric_aliases)
+        payload["changes"] = {
+            alias: _metric_delta(
+                cur_row.get(alias) if cur_row else None,
+                prev_row.get(alias) if prev_row else None,
+            )
+            for alias in metric_aliases
+        }
+        return payload
+
+    def _dim_key(row: dict[str, Any]) -> tuple[str, ...]:
+        return tuple("" if row.get(d) is None else str(row.get(d)) for d in dims)
+
+    cur_map = {_dim_key(r): r for r in current_rows}
+    prev_map = {_dim_key(r): r for r in previous_rows}
+    ordered_keys = list(cur_map.keys()) + [k for k in prev_map if k not in cur_map]
+
+    payload["current_has_data"] = bool(current_rows)
+    payload["previous_has_data"] = bool(previous_rows)
+    group_comparisons: list[dict[str, Any]] = []
+    for key in ordered_keys:
+        c_row = cur_map.get(key)
+        p_row = prev_map.get(key)
+        dim_values = {
+            d: (c_row.get(d) if c_row is not None else p_row.get(d) if p_row is not None else None)
+            for d in dims
+        }
+        group_comparisons.append(
+            {
+                "dimensions": dim_values,
+                "changes": {
+                    alias: _metric_delta(
+                        c_row.get(alias) if c_row else None,
+                        p_row.get(alias) if p_row else None,
+                    )
+                    for alias in metric_aliases
+                },
+            }
+        )
+    payload["group_comparisons"] = group_comparisons
+    return payload
 

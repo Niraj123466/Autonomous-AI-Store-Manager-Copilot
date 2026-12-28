@@ -34,10 +34,10 @@ _EVENTS_RE = re.compile(
 _ANALYTICAL_SHAPE_RE = re.compile(
     r"\b("
     r"compare|comparison|versus|vs\.?|decline|growth|trend|trends|trending|"
-    r"by\s+category|by\s+supplier|by\s+warehouse|by\s+status|by\s+priority|"
-    r"by\s+queue|by\s+role|by\s+day|by\s+week|by\s+month|"
+    r"by\s+category|by\s+supplier|by\s+warehouse|by\s+status|by\s+resolution\s+status|"
+    r"by\s+priority|by\s+queue|by\s+role|by\s+day|by\s+week|by\s+month|"
     r"top\s+\d+|bottom\s+\d+|highest|lowest|largest|smallest|most\s+common|"
-    r"group\s+by|breakdown|distribution|previous\s+period|last\s+month|"
+    r"group\s+by|group\s+(?:\w+\s+){1,4}by|breakdown|distribution|previous\s+period|last\s+month|"
     r"last\s+30\s+days|last\s+14\s+days|this\s+quarter|"
     r"combined\s+with|sales\s+and\s+inventory|stock\s+and\s+sales|"
     r"average\s+\w+\s+by|total\s+\w+\s+by|count\s+\w+\s+by"

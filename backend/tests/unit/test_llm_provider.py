@@ -181,3 +181,55 @@ def test_gemini_structured_output_uses_response_json_schema_for_dict_fields() ->
     assert captured_configs[0].response_json_schema is not None
     assert captured_configs[0].response_schema is None
 
+
+def test_gemini_429_retry_respects_delay_cap_and_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify HTTP 429 retries at most twice, honors retryDelay capped at 10s, no 400 retry."""
+    sleeps: list[float] = []
+    monkeypatch.setattr("app.adapters.llm.gemini.time.sleep", lambda s: sleeps.append(s))
+
+    err_429_hint = genai_errors.APIError(
+        429, {"error": {"message": "Rate limited. Please retry in 45s."}}
+    )
+    ok_resp = SimpleNamespace(
+        text='{"intent": "analysis", "confidence": 0.9}',
+        usage_metadata=SimpleNamespace(prompt_token_count=5, candidates_token_count=5),
+    )
+    fake = _FakeClient([err_429_hint, ok_resp])
+    provider = GeminiLLMProvider(api_key="test-key", max_retries=5, client=fake)
+    res = provider.generate_structured(
+        [LLMMessage(role="user", content="Compare sales")],
+        _IntentOut,
+        system_instruction="sys",
+    )
+    assert res.parsed.intent == "analysis"
+    assert fake.models.call_count == 2
+    assert sleeps == [10.0]  # Capped at _MAX_RATE_LIMIT_DELAY_SECONDS
+
+    # Non-retryable 400 fails immediately without sleeping or retrying
+    sleeps.clear()
+    err_400 = genai_errors.APIError(400, {"error": {"message": "bad request"}})
+    fake_400 = _FakeClient([err_400])
+    p_400 = GeminiLLMProvider(api_key="test-key", max_retries=2, client=fake_400)
+    with pytest.raises(LLMProviderError):
+        p_400.generate_structured(
+            [LLMMessage(role="user", content="Hi")],
+            _IntentOut,
+            system_instruction="sys",
+        )
+    assert fake_400.models.call_count == 1
+    assert sleeps == []
+
+    # Exhausted 429 retries stop strictly at max 2 retries (3 total calls)
+    sleeps.clear()
+    err_429 = genai_errors.APIError(429, {"error": {"message": "quota exceeded"}})
+    fake_exhaust = _FakeClient([err_429, err_429, err_429, ok_resp])
+    p_exhaust = GeminiLLMProvider(api_key="test-key", max_retries=2, client=fake_exhaust)
+    with pytest.raises(LLMProviderError):
+        p_exhaust.generate_structured(
+            [LLMMessage(role="user", content="Hi")],
+            _IntentOut,
+            system_instruction="sys",
+        )
+    assert fake_exhaust.models.call_count == 3
+    assert sleeps == [2.0, 4.0]
+

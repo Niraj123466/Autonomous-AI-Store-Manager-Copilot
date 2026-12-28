@@ -1,6 +1,7 @@
 """Google Gemini adapter implementing LLMProvider via google-genai (T012)."""
 
 import logging
+import re
 import time
 from typing import Any, TypeVar
 
@@ -26,6 +27,42 @@ logger = logging.getLogger(__name__)
 TModel = TypeVar("TModel", bound=BaseModel)
 
 _TRANSIENT_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+_MAX_RATE_LIMIT_DELAY_SECONDS = 10.0
+_RETRY_DELAY_RE = re.compile(r"(\d+(?:\.\d+)?)\s*s\b", re.IGNORECASE)
+
+
+def _extract_retry_delay_seconds(exc: Any, *, attempt: int, status_code: Any) -> float:
+    """Compute bounded retry delay, honoring Retry-After / retryDelay on HTTP 429."""
+    if status_code != 429:
+        return 0.2 * (attempt + 1)
+
+    # Check HTTP response Retry-After header when available
+    resp = getattr(exc, "response", None)
+    headers = getattr(resp, "headers", None)
+    if headers is not None:
+        raw_after = headers.get("retry-after") or headers.get("Retry-After")
+        if raw_after is not None:
+            try:
+                parsed = float(str(raw_after).strip())
+                if parsed > 0:
+                    return min(parsed, _MAX_RATE_LIMIT_DELAY_SECONDS)
+            except ValueError:
+                pass
+
+    # Check Gemini error details/message for retryDelay (e.g. "retryDelay": "4s")
+    raw_msg = str(getattr(exc, "message", "") or exc)
+    if "retry" in raw_msg.lower():
+        m = _RETRY_DELAY_RE.search(raw_msg)
+        if m:
+            try:
+                parsed = float(m.group(1))
+                if parsed > 0:
+                    return min(parsed, _MAX_RATE_LIMIT_DELAY_SECONDS)
+            except ValueError:
+                pass
+
+    # Bounded exponential backoff for 429 without explicit provider hint
+    return float(min(2.0 * (2**attempt), _MAX_RATE_LIMIT_DELAY_SECONDS))
 
 
 def _record_llm_metrics(
@@ -130,7 +167,10 @@ class GeminiLLMProvider(LLMProvider):
             except genai_errors.APIError as exc:
                 status_code = getattr(exc, "code", None)
                 if status_code in _TRANSIENT_STATUS_CODES and attempt + 1 < attempts:
-                    time.sleep(0.2 * (attempt + 1))
+                    delay = _extract_retry_delay_seconds(
+                        exc, attempt=attempt, status_code=status_code
+                    )
+                    time.sleep(delay)
                     continue
                 raise LLMProviderError(
                     "Gemini API request failed.",

@@ -138,6 +138,7 @@ def test_direct_internal_questions_stay_on_path_a(msg: str) -> None:
         "Which product categories have the largest revenue decline vs previous period?",
         "Show top 5 SKUs by total revenue this quarter",
         "Breakdown of open complaints by severity",
+        "Group customer complaints by resolution status",
     ],
 )
 def test_novel_analytical_questions_route_to_dynamic_analytics(msg: str) -> None:

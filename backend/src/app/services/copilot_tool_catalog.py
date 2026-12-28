@@ -27,7 +27,10 @@ from app.core.config import Settings, get_settings
 from app.models.mcp_server import MCPServer
 from app.models.mcp_tool import MCPTool
 from app.services import audit_service, simulated_clock_service
-from app.services.copilot_guardrails import wrap_untrusted_data
+from app.services.copilot_guardrails import (
+    detect_prompt_injection_signals,
+    wrap_untrusted_data,
+)
 from app.services.mcp_credentials import CredentialVault
 from app.services.mcp_tool_service import MCPToolService
 from app.services.mcp_url_validator import MCPUrlValidator
@@ -454,13 +457,58 @@ class CopilotToolCatalog:
             return {"rows": rows}
 
         if tool_name == "sim.erp.list_purchase_orders":
+            from app.models.erp import Supplier
+            from app.models.sku import SKU
+
             overdue_only = bool(arguments.get("overdue_only", False))
             rows = SimulatedERPAdapter(db).list_purchase_orders(
                 store_id=store_id,
                 overdue_only=overdue_only,
             )
+            sku_ids = {r["sku_id"] for r in rows if r.get("sku_id") is not None}
+            sup_ids = {r["supplier_id"] for r in rows if r.get("supplier_id") is not None}
+            sku_map = (
+                {
+                    s.id: (s.sku_code, s.name)
+                    for s in db.scalars(
+                        select(SKU).where(SKU.store_id == store_id, SKU.id.in_(sku_ids))
+                    ).all()
+                }
+                if sku_ids
+                else {}
+            )
+            sup_map = (
+                {
+                    sp.id: (sp.supplier_code, sp.name)
+                    for sp in db.scalars(
+                        select(Supplier).where(
+                            Supplier.store_id == store_id, Supplier.id.in_(sup_ids)
+                        )
+                    ).all()
+                }
+                if sup_ids
+                else {}
+            )
+            sanitized_rows: list[dict[str, Any]] = []
+            for r in rows:
+                raw_sku_id = r.get("sku_id")
+                raw_sup_id = r.get("supplier_id")
+                sku_info = sku_map.get(raw_sku_id) if raw_sku_id is not None else None
+                sup_info = sup_map.get(raw_sup_id) if raw_sup_id is not None else None
+                item: dict[str, Any] = {
+                    k: v
+                    for k, v in r.items()
+                    if k not in {"id", "store_id", "requisition_id", "supplier_id", "sku_id"}
+                }
+                if sku_info is not None:
+                    item["sku_code"] = sku_info[0]
+                    item["sku_name"] = sku_info[1]
+                if sup_info is not None:
+                    item["supplier_code"] = sup_info[0]
+                    item["supplier_name"] = sup_info[1]
+                sanitized_rows.append(item)
             return {
-                "rows": rows,
+                "rows": sanitized_rows,
                 "overdue_only": overdue_only,
                 "reference_time": sim_now.isoformat(),
             }
@@ -496,7 +544,28 @@ class CopilotToolCatalog:
 
         if tool_name == "sim.task_desk.list_complaints":
             rows = SimulatedTaskServiceDeskAdapter(db).list_complaints(store_id=store_id)
-            return {"rows": json.loads(json.dumps(rows, default=str))}
+            safe_signals: set[str] = set()
+            sanitized_complaints: list[dict[str, Any]] = []
+            for r in rows:
+                for raw_field in ("description", "customer_name"):
+                    raw_val = r.get(raw_field)
+                    if isinstance(raw_val, str) and raw_val:
+                        safe_signals.update(detect_prompt_injection_signals(raw_val))
+                sanitized_complaints.append(
+                    {
+                        "complaint_ref": r.get("complaint_ref"),
+                        "category": r.get("category"),
+                        "severity": r.get("severity"),
+                        "reported_at": r.get("reported_at"),
+                        "description_redacted": True,
+                    }
+                )
+            payload: dict[str, Any] = {
+                "rows": json.loads(json.dumps(sanitized_complaints, default=str))
+            }
+            if safe_signals:
+                payload["injection_signals"] = sorted(safe_signals)
+            return payload
 
         if tool_name == "sim.task_desk.list_tickets":
             rows = SimulatedTaskServiceDeskAdapter(db).list_tickets(store_id=store_id)
