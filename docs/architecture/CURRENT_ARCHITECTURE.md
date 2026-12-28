@@ -1,6 +1,7 @@
 # Current System Architecture
 
-> **Status**: Verified Phase 0 Audit (Existing Architecture Only)
+> **Status**: Verified Phase 0 Historical Baseline (pre-Dynamic Analytics / pre-migration `0019`)
+> **Note**: For the current Dynamic Analytics architecture (Milestones 0–7, migration `0019_copilot_analytics_views`, `analytics_readonly`, `previous_period` comparisons, and RLS restoration fix `54c056b`), see [`docs/architecture/DYNAMIC_ANALYTICS.md`](DYNAMIC_ANALYTICS.md) and the root [`README.md`](../../README.md).
 > **Scope**: Backend, AI/Copilot, Frontend, Background Execution, and Local Deployment
 
 ---

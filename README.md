@@ -116,7 +116,7 @@ flowchart TB
 | **TanStack Query v5** | Server-state caching, invalidation, and mutation lifecycle feedback |
 | **FastAPI, Python 3.11+, Pydantic v2** | REST API, dependency injection, request/response validation |
 | **PostgreSQL 16** | Primary relational store, `FORCE ROW LEVEL SECURITY`, job queue, audit logs |
-| **SQLAlchemy 2.0, Alembic** | ORM, transaction management, schema migrations (`0001`–`0018`) |
+| **SQLAlchemy 2.0, Alembic** | ORM, transaction management, schema migrations (`0001`–`0019`) |
 | **LangGraph & Google Gemini (`google-genai`)** | 6-intent conversational Copilot orchestration and LLM provider (`MockLLMProvider` for tests) |
 | **MCP (Streamable HTTP)** | Dynamic integration with external tool servers (`2026-07-28` and `2025-x`) |
 | **OpenTelemetry & JSON Logging** | Request/trace/span correlation, tracing, and metrics |
@@ -144,7 +144,7 @@ flowchart TB
 
 - **Manager**: Scoped to one assigned store; cannot access `/mcp`, `/users`, or other stores.
 - **Administrator**: Scoped to their organization; can switch between stores in their organization, manage users, govern MCP integrations, and view organization-wide audit logs.
-- **Activity Builder**: Backend workflow APIs and unrouted UI source files remain in the repository for extensibility, but Activity Builder is intentionally removed from the Manager-facing sidebar and routing (`/activity-builder` redirects to `/`).
+- **Activity Builder**: Backend workflow APIs and the **Admin-only** `/activity-builder` route remain available in the Administrator sidebar (`adminOnly: true`). Store Managers cannot access Activity Builder.
 
 ---
 
@@ -155,14 +155,16 @@ The Copilot ([`backend/src/app/services/copilot_graph.py`](backend/src/app/servi
 ```mermaid
 flowchart TB
   Start(["START"]) --> Load["load_context_and_catalog<br/>Build scoped read/write tool catalogs"]
-  Load --> Guard["guardrail_and_intent<br/>Regex guardrails + 6-intent classifier"]
+  Load --> Guard["guardrail_and_intent<br/>Regex guardrails + 6-intent classifier + decide_copilot_route()"]
 
-  Guard -->|"information_retrieval / analysis"| Retrieve["retrieve_or_analyze<br/>Bounded read-only tool loop"]
+  Guard -->|"information_retrieval / analysis (Path A / MCP)"| Retrieve["retrieve_or_analyze<br/>Bounded read-only tool loop"]
+  Guard -->|"novel analytics & flag=true (Path B)"| Dynamic["dynamic_analytics_node<br/>AnalyticsQueryPlan -> Validate -> Compile -> Ticketed SQL"]
   Guard -->|"planning"| Plan["plan_node<br/>Bounded read-only tool loop"]
   Guard -->|"action"| Propose["propose_action_node<br/>Creates ActionProposal / HApproval"]
   Guard -->|"clarification / out_of_domain"| Clarify["clarify_or_decline_node<br/>No tools invoked"]
 
   Retrieve --> End(["END"])
+  Dynamic --> End
   Plan --> End
   Propose --> End
   Clarify --> End
@@ -170,13 +172,15 @@ flowchart TB
 
 - **Catalog & Context Loading (`load_context_and_catalog`)**: Queries built-in simulated adapters plus only **approved, active, healthy** MCP tools, splitting them into separate `read_tools` and `write_tools` pools under PostgreSQL RLS.
 - **Guardrail & Intent Node (`guardrail_and_intent`)**: Deterministic regex checks in `copilot_guardrails.py` block prompt-injection markers and excluded activities before the LLM classifies the message into one of 6 intents (`information_retrieval`, `analysis`, `planning`, `action`, `clarification`, `out_of_domain`).
-- **Conditional Routing (`_route_after_intent`)**:
-  - `information_retrieval` / `analysis` → `retrieve_or_analyze` (read-only tools only, bounded to `max_rounds=4`).
-  - `planning` → `plan_node` (read-only tools only, bounded to `max_rounds=4`).
-  - `action` → `propose_action_node` (produces persisted `ActionProposal` records and formal `HApprovalRequest` records for `[H]` actions rather than mutating business tables inline during chat).
+- **Deterministic Server-Side Routing (`decide_copilot_route`)**:
   - `clarification` / `out_of_domain` → `clarify_or_decline_node` (no tools invoked).
-- **Provider Abstraction**: Uses `GeminiLLMProvider` (default model `gemini-3.5-flash-lite`) in live mode and `MockLLMProvider` for deterministic unit tests.
-- **Prompt-Injection Boundaries**: External records and MCP tool outputs are serialized inside `<untrusted_data>` delimiters before returning to the model.
+  - `action` → `propose_action_node` (persisted `ActionProposal` / formal `HApprovalRequest` for `[H]` actions; LLM cannot force Dynamic Analytics for actions).
+  - `planning` → `plan_node` (read-only tools only, bounded to `max_rounds=4`).
+  - Active approved MCP tool matches (parameter-aware) & direct single-capability internal lookups → `retrieve_or_analyze` (Path A, `max_rounds=4`).
+  - Novel analytical questions when `COPILOT_DYNAMIC_ANALYTICS_ENABLED=true` → `dynamic_analytics_node` (Path B). When the flag is `false` (the default), all read/analysis turns remain on Path A.
+- **Dynamic Analytics (Path B — opt-in, default `false`)**: Translates eligible questions into a strict Pydantic `AnalyticsQueryPlan` (never raw SQL), validates against 17 allowlisted datasets (16 curated `security_invoker=true` views + `analytics.fn_sales_inventory_window`), compiles parameterized SQL (including `previous_period` comparisons with exact `Decimal` deltas), executes via single-use 30s tickets on the isolated `analytics_readonly` pool (restoring caller `security_ctx` after commit), enforces `HAVING COUNT(*) >= 5` on confidential aggregation-only datasets, and guards verified reporting-period dates/years. See [`docs/architecture/DYNAMIC_ANALYTICS.md`](docs/architecture/DYNAMIC_ANALYTICS.md) for the full technical deep dive.
+- **Provider Abstraction & Retry Bounds**: Uses `GeminiLLMProvider` (default model `gemini-3.5-flash-lite`, honoring HTTP `429` `Retry-After`/`retryDelay` capped at `10s`, max `2` retries) in live mode and `MockLLMProvider` for deterministic unit tests.
+- **Prompt-Injection & Privacy Boundaries**: External records and MCP tool outputs are serialized inside `<untrusted_data>` delimiters. Path A `sim.task_desk.list_complaints` strips `customer_name` and `description` (preserving safe injection-signal audit labels), and `sim.erp.list_purchase_orders` enriches store-scoped SKU/supplier names while stripping internal UUIDs.
 - **Conversation & Memory Persistence**: Conversations, messages, personal preferences, and store-scoped memories are persisted in PostgreSQL under RLS.
 
 ---
@@ -310,7 +314,7 @@ npm run dev -- --host 127.0.0.1 --port 5173
 ```text
 autonomous-store-manager/
 ├── backend/
-│   ├── alembic/versions/        # Database migrations (0001–0018)
+│   ├── alembic/versions/        # Database migrations (0001–0019)
 │   ├── scripts/                 # Local DB role provisioning & demo smoke script
 │   ├── src/app/
 │   │   ├── adapters/            # LLM (Gemini/Mock), MCP Streamable HTTP, simulated retail systems
@@ -378,6 +382,24 @@ npm run build
 - **Copilot domain guardrails & external MCP tools**: The intent classifier prioritizes core supermarket operations and may classify unrelated external MCP requests (such as software documentation wikis) as `out_of_domain`.
 - **Langfuse live export**: Optional Langfuse v4 integration is wired into the codebase and disabled by default (`LANGFUSE_ENABLED=false`); live export requires configured credentials and is not verified against a live Langfuse instance in this repository.
 - **Intentionally deferred**: RAG/document retrieval pipelines, real-time voice interfaces, and Kubernetes deployment manifests are not implemented.
+
+---
+
+## Dedicated Demo Setup & Verified Environment
+
+For live interviews/demos, use an isolated **`store_manager_demo`** database (preserving `store_manager` and `store_manager_test`):
+
+- **Database:** `store_manager_demo` migrated to `0019_copilot_analytics_views` (16 `security_invoker=true` analytics views + `analytics.fn_sales_inventory_window`).
+- **Roles:** `app_runtime` (RLS-enforced runtime) and `analytics_readonly` (`NOBYPASSRLS`, non-superuser, zero `app_runtime` membership).
+- **Feature Flag:** Keep `COPILOT_DYNAMIC_ANALYTICS_ENABLED=false` as the global default in `config.py` / `backend/.env`; enable `COPILOT_DYNAMIC_ANALYTICS_ENABLED=true` **only** via process-level env vars for the demo backend.
+- **URLs:** Frontend `http://127.0.0.1:5173` (Vite proxies `/api`, `/health`, `/ready` to `http://127.0.0.1:8000`).
+- **Demo Accounts** *(passwords in `backend/.env` only, never committed)*: Administrator (`admin@example.com`) and Manager (`manager@demo.example.com`).
+- **Detailed Runbooks:**
+  - [Dynamic Analytics Architecture (`docs/architecture/DYNAMIC_ANALYTICS.md`)](docs/architecture/DYNAMIC_ANALYTICS.md)
+  - [Historical Phase 0 Baseline (`docs/architecture/CURRENT_ARCHITECTURE.md`)](docs/architecture/CURRENT_ARCHITECTURE.md)
+  - [Copilot Demo Query Playbook (`docs/presentation/COPILOT_DEMO_QUERY_PLAYBOOK.md`)](docs/presentation/COPILOT_DEMO_QUERY_PLAYBOOK.md)
+  - [Local Demo Readiness (`docs/testing/LOCAL_DEMO_READINESS.md`)](docs/testing/LOCAL_DEMO_READINESS.md)
+  - [Backend Setup Guide (`backend/README.md`)](backend/README.md)
 
 ---
 

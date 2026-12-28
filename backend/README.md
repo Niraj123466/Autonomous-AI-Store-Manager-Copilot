@@ -19,10 +19,11 @@ Foundational FastAPI + PostgreSQL service providing authentication, JWT + refres
    ```bash
    cp .env.example .env
    ```
-3. **Provision PostgreSQL roles** (run once as a PostgreSQL superuser/DBA):
-   - Create the restricted runtime role `app_runtime` (without `CREATEROLE` or DDL ownership) before running Alembic migrations.
-   - Set `MIGRATION_DATABASE_URL` to the schema-owner connection and `DATABASE_URL` to the `app_runtime` connection.
-4. **Apply migrations** (using `MIGRATION_DATABASE_URL`):
+3. **Provision PostgreSQL roles** (run once as a PostgreSQL superuser/DBA using `backend/scripts/provision_local_db_roles.sql`):
+   - Create both restricted roles: `app_runtime` (`NOBYPASSRLS`) and `analytics_readonly` (`NOBYPASSRLS`, `NOINHERIT`, zero membership in `app_runtime`).
+   - Set `MIGRATION_DATABASE_URL` to the schema-owner connection, `DATABASE_URL` to `app_runtime`, and `ANALYTICS_DATABASE_URL` to `analytics_readonly`.
+   - Dynamic Analytics is controlled by `COPILOT_DYNAMIC_ANALYTICS_ENABLED` (default `false`; see [`docs/architecture/DYNAMIC_ANALYTICS.md`](../docs/architecture/DYNAMIC_ANALYTICS.md)).
+4. **Apply migrations** (`0001`–`0019`, using `MIGRATION_DATABASE_URL`):
    ```bash
    .venv/bin/alembic upgrade head
    ```
@@ -50,6 +51,9 @@ Foundational FastAPI + PostgreSQL service providing authentication, JWT + refres
 ```bash
 .venv/bin/ruff check src tests
 .venv/bin/mypy src/app
-TEST_DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/store_manager_test .venv/bin/pytest -v
+TEST_DATABASE_URL="postgresql+psycopg://<OWNER>:<PASS>@localhost:5432/store_manager_test" \
+TEST_RUNTIME_DATABASE_URL="postgresql+psycopg://app_runtime:<PASS>@localhost:5432/store_manager_test" \
+TEST_ANALYTICS_DATABASE_URL="postgresql+psycopg://analytics_readonly:<PASS>@localhost:5432/store_manager_test" \
+.venv/bin/pytest -v
 ```
 
