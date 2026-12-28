@@ -22,12 +22,15 @@ from app.core.config import Settings, get_settings
 from app.core.deps import AuthenticatedContext
 from app.db import security_context
 from app.models.action_proposal import ActionProposal
+from app.models.capability import CapabilityDefinition
 from app.models.conversation import Conversation, ConversationMessage
 from app.models.erp import PurchaseOrder, PurchaseRequisition
 from app.models.h_approval_request import HApprovalRequest
 from app.models.policy_record import PolicyRecord
 from app.repositories.action_proposal_repository import ActionProposalRepository
+from app.repositories.capability_repository import CapabilityRepository
 from app.repositories.conversation_repository import ConversationRepository
+from app.schemas.capability import compute_canonical_arguments_hash
 from app.schemas.copilot import (
     ActionProposalOut,
     ConversationCreate,
@@ -38,14 +41,27 @@ from app.schemas.copilot import (
     MessageTurnOut,
     ProposalReconcileResponse,
 )
+from app.schemas.policy import PolicyActorContext, PolicyScopeContext
 from app.services import audit_service
+from app.services.capability_registry_service import CapabilityRegistryError
 from app.services.copilot_graph import CopilotGraph
 from app.services.copilot_guardrails import validate_and_sanitize_user_input
 from app.services.copilot_tool_executor import CopilotToolExecutor
 from app.services.h_approval_service import HApprovalService
 from app.services.memory_service import MemoryService
+from app.services.policy_context_builder import PolicyContextBuilder
+from app.services.policy_engine import PolicyEngine
 
 logger = logging.getLogger(__name__)
+
+# Explicit mapping from Copilot write-tool identifiers to Capability Registry keys (no UUIDs).
+COPILOT_TOOL_CAPABILITY_KEYS: dict[str, str] = {
+    "sim.aut_11.replenish_shelf": "internal.wms.replenish_shelf",
+    "sim.aut_12.create_requisition": "internal.erp.create_purchase_order",
+    "sim.aut_13.create_transfer_request": "internal.wms.transfer_stock",
+    "sim.aut_22.create_ticket": "internal.task_desk.create_ticket",
+    "sim.aut_30.escalate_task": "internal.task_desk.escalate_task",
+}
 
 
 def _normalize_json_value(value: Any) -> Any:
@@ -360,7 +376,12 @@ class CopilotService:
             store_id=conv.store_id,
             query_text=cleaned_content,
         )
-        graph = CopilotGraph(db=db, llm_provider=self._llm)
+        graph = CopilotGraph(
+            db=db,
+            llm_provider=self._llm,
+            settings=self._settings,
+            dynamic_analytics_enabled=self._settings.copilot_dynamic_analytics_enabled,
+        )
         state = graph.run_turn(
             user_message=cleaned_content,
             history=history,
@@ -794,6 +815,71 @@ class CopilotService:
     ) -> ActionProposal:
         return self._get_scoped_proposal(db, ctx, proposal_id)
 
+    @staticmethod
+    def _resolve_proposal_capability(
+        db: Session,
+        proposal: ActionProposal,
+    ) -> tuple[CapabilityDefinition, uuid.UUID]:
+        """Resolve enabled CapabilityDefinition and active version for a Copilot proposal."""
+        cap_repo = CapabilityRepository(db)
+        cap_def: CapabilityDefinition | None = None
+        if proposal.tool_source == "mcp_tool":
+            if proposal.mcp_tool_id is None:
+                raise CopilotForbiddenError(
+                    "MCP action proposal is missing its bound capability tool reference."
+                )
+            cap_def = cap_repo.get_definition_by_mcp_tool_id(proposal.mcp_tool_id)
+        else:
+            capability_key = COPILOT_TOOL_CAPABILITY_KEYS.get(proposal.tool_identifier)
+            if capability_key is None:
+                raise CopilotForbiddenError(
+                    "This action is not mapped to an authorized capability and cannot proceed."
+                )
+            cap_def = cap_repo.get_global_definition_by_key(capability_key)
+
+        if cap_def is None:
+            raise CopilotForbiddenError(
+                "The requested action capability is not registered and cannot proceed."
+            )
+        if (
+            not cap_def.is_enabled
+            or cap_def.lifecycle_status != "enabled"
+            or cap_def.active_version_id is None
+        ):
+            raise CopilotForbiddenError(
+                "The requested action capability is currently disabled or unavailable."
+            )
+        return cap_def, cap_def.active_version_id
+
+    def _block_proposal_policy(
+        self,
+        db: Session,
+        ctx: AuthenticatedContext,
+        proposal: ActionProposal,
+        *,
+        user_reason: str,
+        audit_details: dict[str, Any],
+    ) -> ActionProposal:
+        """Persist blocked status and audit record without executing the proposal."""
+        proposal.status = "blocked"
+        proposal.decision_reason = user_reason
+        audit_service.record_event(
+            db,
+            event_type="copilot.confirmation",
+            outcome="denied",
+            visibility_scope="store_policy_permitted",
+            organization_id=proposal.organization_id,
+            store_id=proposal.store_id,
+            actor_user_id=ctx.user_id,
+            actor_role=ctx.role,
+            target_type="action_proposal",
+            target_id=str(proposal.id),
+            details=audit_details,
+        )
+        db.flush()
+        db.commit()
+        return proposal
+
     def confirm_proposal(
         self, db: Session, ctx: AuthenticatedContext, proposal_id: uuid.UUID
     ) -> ActionProposal:
@@ -825,7 +911,106 @@ class CopilotService:
                 "Action proposal has expired.", code="COPILOT_PROPOSAL_EXPIRED"
             )
 
-        if proposal.requires_h_approval:
+        # 3. Resolve registered capability definition and active version (fail closed)
+        try:
+            cap_def, active_version_id = self._resolve_proposal_capability(db, proposal)
+        except CopilotForbiddenError as exc:
+            return self._block_proposal_policy(
+                db,
+                ctx,
+                proposal,
+                user_reason=exc.message,
+                audit_details={
+                    "status": "blocked",
+                    "reason": "capability_unavailable_or_unmapped",
+                    "tool_identifier": proposal.tool_identifier,
+                },
+            )
+
+        # 4. Normalize and validate arguments using existing executor
+        try:
+            normalized_args = self._executor.validate_and_normalize_proposal_args(
+                db,
+                store_id=proposal.store_id,
+                tool_identifier=proposal.tool_identifier,
+                arguments=proposal.validated_arguments_json,
+            )
+        except CopilotValidationError as exc:
+            proposal.status = "failed"
+            proposal.decision_reason = exc.message
+            audit_service.record_event(
+                db,
+                event_type="copilot.confirmation",
+                outcome="failure",
+                visibility_scope="store_policy_permitted",
+                organization_id=proposal.organization_id,
+                store_id=proposal.store_id,
+                actor_user_id=ctx.user_id,
+                actor_role=ctx.role,
+                target_type="action_proposal",
+                target_id=str(proposal.id),
+                details={"status": "failed", "reason": exc.message},
+            )
+            db.flush()
+            db.commit()
+            return proposal
+
+        canonical_args = _normalize_json_value(normalized_args)
+
+        # 5. Compute canonical argument hash (must match persisted HApproval payload_json)
+        canonical_args_hash = compute_canonical_arguments_hash(canonical_args)
+
+        # 6-7. Build trusted policy context and evaluate via PolicyEngine.evaluate_and_log()
+        try:
+            policy_req = PolicyContextBuilder(db).build_request(
+                actor=PolicyActorContext(user_id=ctx.user_id, role=ctx.role),
+                scope=PolicyScopeContext(
+                    organization_id=ctx.organization_id,
+                    store_id=proposal.store_id,
+                    scope_mode="store" if proposal.store_id is not None else "org_wide",
+                ),
+                channel="copilot",
+                capability_definition_id=cap_def.id,
+                capability_version_id=active_version_id,
+                validated_arguments=canonical_args,
+            )
+        except CapabilityRegistryError as exc:
+            return self._block_proposal_policy(
+                db,
+                ctx,
+                proposal,
+                user_reason="This action capability is unavailable and cannot proceed.",
+                audit_details={
+                    "status": "blocked",
+                    "reason": "policy_context_capability_error",
+                    "error_type": type(exc).__name__,
+                },
+            )
+
+        decision, eval_log = PolicyEngine.evaluate_and_log(db, policy_req)
+
+        # 8a. DENY -> block proposal, record audit, do not execute
+        if decision.outcome == "DENY":
+            return self._block_proposal_policy(
+                db,
+                ctx,
+                proposal,
+                user_reason="This action is not permitted by store policy and was not executed.",
+                audit_details={
+                    "status": "blocked",
+                    "policy_outcome": decision.outcome,
+                    "policy_reason_code": decision.reason_code,
+                    "policy_evaluation_id": str(eval_log.id),
+                },
+            )
+
+        # 8b. REQUIRE_APPROVAL (or legacy H-approval flag) -> bind capability/hash/evaluation
+        must_require_h = bool(
+            decision.outcome == "REQUIRE_APPROVAL"
+            or decision.requires_h_approval
+            or proposal.requires_h_approval
+        )
+        if must_require_h:
             claimed = self._proposal_repo.atomic_claim_for_h_approval(
                 db,
                 proposal_id=proposal.id,
@@ -836,6 +1021,8 @@ class CopilotService:
             if claimed is None:
                 db.refresh(proposal)
                 return proposal
+            claimed.requires_h_approval = True
+            claimed.validated_arguments_json = canonical_args
             try:
                 target_type, target_id, activity_code = self._executor.prepare_h_action(
                     db, proposal=claimed, actor_user_id=ctx.user_id, actor_role=ctx.role
@@ -843,7 +1030,24 @@ class CopilotService:
             except (CopilotForbiddenError, CopilotValidationError) as exc:
                 claimed.status = "blocked" if isinstance(exc, CopilotForbiddenError) else "failed"
                 claimed.decision_reason = exc.message
-                db.refresh(claimed)
+                audit_service.record_event(
+                    db,
+                    event_type="copilot.confirmation",
+                    outcome="denied" if isinstance(exc, CopilotForbiddenError) else "failure",
+                    visibility_scope="store_policy_permitted",
+                    organization_id=claimed.organization_id,
+                    store_id=claimed.store_id,
+                    actor_user_id=ctx.user_id,
+                    actor_role=ctx.role,
+                    target_type="action_proposal",
+                    target_id=str(claimed.id),
+                    details={
+                        "status": claimed.status,
+                        "reason": exc.message,
+                        "policy_evaluation_id": str(eval_log.id),
+                    },
+                )
+                db.flush()
                 db.commit()
                 return claimed
             assert claimed.store_id is not None
@@ -856,8 +1060,12 @@ class CopilotService:
                 target_type=target_type,
                 target_id=target_id,
                 requested_by_user_id=ctx.user_id,
-                payload=claimed.validated_arguments_json,
+                payload=canonical_args,
                 idempotency_key=claimed.idempotency_key,
+                capability_definition_id=cap_def.id,
+                capability_version_id=active_version_id,
+                canonical_arguments_hash=canonical_args_hash,
+                policy_evaluation_id=eval_log.id,
             )
             claimed.h_approval_request_id = approval.id
             audit_service.record_event(
@@ -871,13 +1079,23 @@ class CopilotService:
                 actor_role=ctx.role,
                 target_type="action_proposal",
                 target_id=str(claimed.id),
-                details={"requires_h_approval": True, "h_approval_request_id": str(approval.id)},
+                details={
+                    "requires_h_approval": True,
+                    "h_approval_request_id": str(approval.id),
+                    "policy_outcome": decision.outcome,
+                    "policy_evaluation_id": str(eval_log.id),
+                    "capability_definition_id": str(cap_def.id),
+                    "capability_version_id": str(active_version_id),
+                },
             )
-            db.refresh(claimed)
+            db.flush()
             db.commit()
             return claimed
 
-        # Non-H action: atomic claim -> execute -> verify
+        # 8c. ALLOW / ALLOW_WITH_CONSTRAINTS -> atomic claim -> execute -> verify
+        # Honor returned constraints explicitly (require_chat_confirmation is satisfied by
+        # confirm_proposal initiator check; require_db_read_back is enforced by executor).
+        constraints = dict(decision.constraints)
         claimed = self._proposal_repo.atomic_claim_for_execution(
             db,
             proposal_id=proposal.id,
@@ -889,15 +1107,30 @@ class CopilotService:
             db.refresh(proposal)
             return proposal
 
+        claimed.validated_arguments_json = canonical_args
         db.commit()  # Persist 'executing' before execution
         self._restore_security_context(db, ctx)
         try:
             evidence = self._executor.execute_non_h_action(
                 db, proposal=claimed, actor_user_id=ctx.user_id, actor_role=ctx.role
             )
+            if (
+                constraints.get("require_db_read_back")
+                or constraints.get("require_verification")
+            ) and not evidence.get("verified"):
+                raise CopilotValidationError(
+                    "Policy-required verification could not confirm the action outcome."
+                )
             done_at = datetime.now(UTC)
             claimed.status = "completed"
-            claimed.verification_evidence_json = _normalize_json_value(evidence)
+            claimed.verification_evidence_json = _normalize_json_value(
+                {
+                    **evidence,
+                    "policy_evaluation_id": str(eval_log.id),
+                    "policy_outcome": decision.outcome,
+                    "policy_constraints": constraints,
+                }
+            )
             claimed.completed_at = done_at
             audit_service.record_event(
                 db,
@@ -910,15 +1143,38 @@ class CopilotService:
                 actor_role=ctx.role,
                 target_type="action_proposal",
                 target_id=str(claimed.id),
-                details={"requires_h_approval": False, "verified": True},
+                details={
+                    "requires_h_approval": False,
+                    "verified": bool(evidence.get("verified")),
+                    "policy_outcome": decision.outcome,
+                    "policy_evaluation_id": str(eval_log.id),
+                    "policy_constraints": constraints,
+                },
             )
-            db.refresh(claimed)
+            db.flush()
             db.commit()
             return claimed
         except (CopilotForbiddenError, CopilotValidationError) as exc:
             claimed.status = "blocked" if isinstance(exc, CopilotForbiddenError) else "failed"
             claimed.decision_reason = exc.message
-            db.refresh(claimed)
+            audit_service.record_event(
+                db,
+                event_type="copilot.confirmation",
+                outcome="denied" if isinstance(exc, CopilotForbiddenError) else "failure",
+                visibility_scope="store_policy_permitted",
+                organization_id=claimed.organization_id,
+                store_id=claimed.store_id,
+                actor_user_id=ctx.user_id,
+                actor_role=ctx.role,
+                target_type="action_proposal",
+                target_id=str(claimed.id),
+                details={
+                    "status": claimed.status,
+                    "reason": exc.message,
+                    "policy_evaluation_id": str(eval_log.id),
+                },
+            )
+            db.flush()
             db.commit()
             return claimed
         except Exception:
@@ -934,7 +1190,20 @@ class CopilotService:
                     "This action could not be confirmed automatically and needs "
                     "a manual check before trying again."
                 )
-                db.refresh(refreshed)
+                audit_service.record_event(
+                    db,
+                    event_type="copilot.confirmation",
+                    outcome="failure",
+                    visibility_scope="store_policy_permitted",
+                    organization_id=refreshed.organization_id,
+                    store_id=refreshed.store_id,
+                    actor_user_id=ctx.user_id,
+                    actor_role=ctx.role,
+                    target_type="action_proposal",
+                    target_id=str(refreshed.id),
+                    details={"status": "reconciliation_required"},
+                )
+                db.flush()
                 db.commit()
                 return refreshed
             raise
@@ -968,7 +1237,7 @@ class CopilotService:
             target_id=str(proposal.id),
             details={"reason": reason},
         )
-        db.refresh(proposal)
+        db.flush()
         db.commit()
         return proposal
 

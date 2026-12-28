@@ -13,7 +13,12 @@ from app.adapters.exceptions import SimulatedSystemError
 from app.api.router import api_router
 from app.api.v1.health import router as health_router
 from app.core.config import get_settings
-from app.db.session import SessionLocal, engine
+from app.db.session import (
+    SessionLocal,
+    dispose_analytics_engine,
+    engine,
+    get_analytics_engine,
+)
 from app.observability import (
     ObservabilityMiddleware,
     configure_logging,
@@ -43,6 +48,18 @@ async def _lifespan(_application: FastAPI) -> AsyncIterator[None]:
     settings.validate_startup()
     init_telemetry(settings)
     instrument_sqlalchemy_engine(engine, db_role="runtime")
+    if settings.analytics_database_url:
+        try:
+            ana_engine = get_analytics_engine(settings=settings)
+            instrument_sqlalchemy_engine(ana_engine, db_role="analytics")
+        except Exception as exc:
+            logger.warning(
+                "Analytics engine pool initialization failed.",
+                extra={
+                    "event": "analytics.engine.init_failed",
+                    "error_type": type(exc).__name__,
+                },
+            )
     instrument_httpx()
     init_langfuse(settings)
 
@@ -62,6 +79,7 @@ async def _lifespan(_application: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        dispose_analytics_engine()
         shutdown_langfuse()
         shutdown_telemetry()
 

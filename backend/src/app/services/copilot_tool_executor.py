@@ -569,27 +569,6 @@ class CopilotToolExecutor:
                 False,
             )
 
-        if proposal.tool_identifier == "sim.aut_22.create_ticket":
-            ticket = db.scalar(
-                select(ServiceTicket).where(
-                    ServiceTicket.store_id == store_id,
-                    ServiceTicket.ticket_ref == idem,
-                )
-            )
-            if ticket is not None:
-                return (
-                    "completed",
-                    "verified_committed",
-                    {"source_record_id": str(ticket.id), "checked_at": now},
-                    False,
-                )
-            return (
-                "failed",
-                "verified_not_committed",
-                {"checked_at": now, "reason": "service_ticket_not_found"},
-                False,
-            )
-
         return (
             "reconciliation_required",
             "indeterminate",

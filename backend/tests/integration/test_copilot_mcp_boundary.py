@@ -16,7 +16,17 @@ from app.api.v1.copilot import get_copilot_service, get_h_approval_service
 from app.core.deps import get_db
 from app.core.security import create_access_token
 from app.main import create_app
-from app.models import AuditLog, MCPServer, MCPTool, Store, User, UserSession
+from app.models import (
+    AuditLog,
+    CapabilityDefinition,
+    CapabilityVersion,
+    MCPServer,
+    MCPTool,
+    Store,
+    User,
+    UserSession,
+)
+from app.schemas.capability import UniversalCapabilityContract
 from app.services.copilot_graph import ActionProposalDraft, IntentClassification
 from app.services.copilot_service import CopilotService
 from app.services.copilot_tool_catalog import CopilotToolCatalog
@@ -73,19 +83,24 @@ def _seed_mcp_server_and_tool(
         endpoint_url="https://mcp.example.com/mcp",
         auth_config_json={"mode": "none"},
         health_status=health_status,
+        tenant_context_mode="header_bound",
         is_active=True,
         deleted_at=now if deleted else None,
     )
     db.add(server)
     db.flush()
+    tool_schema = schema or {
+        "type": "object",
+        "properties": {"msg": {"type": "string"}},
+        "required": ["msg"],
+    }
     tool = MCPTool(
         server_id=server.id,
         organization_id=org_id,
         store_id=store_id,
         name=name,
         description=f"Tool {name}",
-        input_schema_json=schema
-        or {"type": "object", "properties": {"msg": {"type": "string"}}, "required": ["msg"]},
+        input_schema_json=tool_schema,
         schema_hash=uuid.uuid4().hex,
         discovered_classification=classification,
         effective_classification=classification,
@@ -97,6 +112,85 @@ def _seed_mcp_server_and_tool(
     )
     db.add(tool)
     db.flush()
+    if (
+        approval_status == "approved"
+        and is_active
+        and validation_status == "valid"
+        and not deleted
+    ):
+        cap_key = f"mcp.{server.name}.{name}"
+        side_effect = "none" if classification == "read_only" else "external_mcp"
+        risk_level = "high" if requires_h_approval else "low"
+        autonomy = "h_approval_required" if requires_h_approval else "confirm_only"
+        idem_mode = "native_idempotent" if classification == "read_only" else "required_key"
+        req_perms: dict[str, Any] = {"roles": ["Administrator", "Manager"]}
+        contract = UniversalCapabilityContract.model_validate(
+            {
+                "capability_key": cap_key,
+                "name": name,
+                "description": f"Governed MCP tool {name}",
+                "department": "store_operations",
+                "category": "mcp",
+                "capability_source": "mcp",
+                "version_number": 1,
+                "version_status": "published",
+                "lifecycle_status": "enabled",
+                "is_enabled": True,
+                "input_schema_json": tool_schema,
+                "output_schema_json": None,
+                "required_permissions": req_perms,
+                "scope_support": "store_required",
+                "rw_classification": classification,
+                "side_effect_class": side_effect,
+                "idempotency_mode": idem_mode,
+                "timeout_retry_policy": {},
+                "verification_mode": "none",
+                "dependencies_json": {},
+                "autonomy_eligibility": autonomy,
+                "approval_requirements": {},
+                "risk_level": risk_level,
+                "audit_metadata_json": {},
+                "ui_metadata_json": {},
+            }
+        )
+        cap_def = CapabilityDefinition(
+            organization_id=org_id,
+            store_id=store_id,
+            capability_key=cap_key,
+            name=name,
+            description=f"Governed MCP tool {name}",
+            capability_source="mcp",
+            department="store_operations",
+            category="mcp",
+            mcp_tool_id=tool.id,
+            lifecycle_status="enabled",
+            is_enabled=True,
+            creation_source="mcp_discovery",
+        )
+        db.add(cap_def)
+        db.flush()
+        cap_ver = CapabilityVersion(
+            organization_id=org_id,
+            store_id=store_id,
+            capability_definition_id=cap_def.id,
+            version_number=1,
+            version_status="published",
+            rw_classification=classification,
+            side_effect_class=side_effect,
+            risk_level=risk_level,
+            autonomy_eligibility=autonomy,
+            scope_support="store_required",
+            idempotency_mode=idem_mode,
+            verification_mode="none",
+            required_permissions_json=req_perms,
+            input_schema_json=tool_schema,
+            schema_hash=contract.compute_schema_hash(),
+            spec_hash=contract.compute_spec_hash(),
+        )
+        db.add(cap_ver)
+        db.flush()
+        cap_def.active_version_id = cap_ver.id
+        db.flush()
     return server, tool
 
 

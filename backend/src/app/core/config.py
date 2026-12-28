@@ -82,6 +82,10 @@ class Settings(BaseSettings):
                 "analytics_database_url must use a dedicated role distinct from "
                 "migration_database_url."
             )
+        if self.app_env == "production" and self.analytics_min_group_size < 5:
+            raise ValueError(
+                "analytics_min_group_size must be at least 5 when APP_ENV=production."
+            )
         return self
 
     def require_analytics_database_url(self) -> str:
@@ -184,6 +188,14 @@ class Settings(BaseSettings):
     conversation_retention_days: int = Field(default=30, ge=1)
     action_proposal_ttl_minutes: int = Field(default=15, ge=1)
     h_approval_ttl_minutes: int = Field(default=1440, ge=1)
+
+    # Dynamic Analytics Foundation (Milestone 1 — feature flag remains off)
+    copilot_dynamic_analytics_enabled: bool = False
+    analytics_pool_size: int = Field(default=3, ge=1, le=20)
+    analytics_max_overflow: int = Field(default=2, ge=0, le=20)
+    analytics_pool_timeout_seconds: float = Field(default=5.0, gt=0.0, le=60.0)
+    analytics_statement_timeout_ms: int = Field(default=5000, ge=500, le=30000)
+    analytics_min_group_size: int = Field(default=5, ge=1, le=50)
 
     # Proactive Monitoring (Feature 005) - scheduled-trigger machine auth
     monitoring_schedule_token: str | None = None

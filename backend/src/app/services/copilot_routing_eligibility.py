@@ -1,0 +1,132 @@
+"""Deterministic server-side routing eligibility gate for Milestone 3 Copilot analytics."""
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Literal
+
+RouteTarget = Literal[
+    "clarify_or_decline_node",
+    "propose_action_node",
+    "plan_node",
+    "retrieve_or_analyze",
+    "dynamic_analytics_node",
+]
+
+_SUPPLIER_CODE_RE = re.compile(r"\bSUP[-_]?\d{2,}\b", re.IGNORECASE)
+_NUMBER_RE = re.compile(r"\b\d+(?:\.\d+)?\b")
+
+_WEATHER_RE = re.compile(r"\b(weather|forecast|rain|temperature|storm|humidity)\b", re.IGNORECASE)
+_COMPETITOR_RE = re.compile(
+    r"\b(competitor|competitors|rival\s+price|price\s+match)\b", re.IGNORECASE
+)
+_ETA_RE = re.compile(r"\b(eta|carrier|delivery\s+eta|delay\s+risk|shipment\s+eta)\b", re.IGNORECASE)
+_REORDER_CALC_RE = re.compile(
+    r"\b(calculate|compute|recommended)\b.*\b(reorder|safety\s+stock|lead\s+time)\b",
+    re.IGNORECASE,
+)
+_EVENTS_RE = re.compile(
+    r"\b(local\s+events?|community\s+events?|upcoming\s+holidays?|events?\s+calendar)\b",
+    re.IGNORECASE,
+)
+
+# Novel analytical intent signals (grouping, comparison, ranking, multi-period trends).
+_ANALYTICAL_SHAPE_RE = re.compile(
+    r"\b("
+    r"compare|comparison|versus|vs\.?|decline|growth|trend|trends|trending|"
+    r"by\s+category|by\s+supplier|by\s+warehouse|by\s+status|by\s+priority|"
+    r"by\s+queue|by\s+role|by\s+day|by\s+week|by\s+month|"
+    r"top\s+\d+|bottom\s+\d+|highest|lowest|largest|smallest|most\s+common|"
+    r"group\s+by|breakdown|distribution|previous\s+period|last\s+month|"
+    r"last\s+30\s+days|last\s+14\s+days|this\s+quarter|"
+    r"combined\s+with|sales\s+and\s+inventory|stock\s+and\s+sales|"
+    r"average\s+\w+\s+by|total\s+\w+\s+by|count\s+\w+\s+by"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Simple single-capability internal questions that must stay on Path A.
+_DIRECT_INTERNAL_RE = re.compile(
+    r"^\s*(what\s+(were|is|are)|show|list|get|check)\s+"
+    r"(today'?s?\s+sales|yesterday'?s?\s+sales|current\s+stock|"
+    r"(pending|open|overdue)\s+(purchase\s+orders?|po|deliveries|tasks)|"
+    r"low[\s-]stock|open\s+monitoring|monitoring\s+(findings|status)|"
+    r"staffing\s+coverage|shift\s+coverage|employees?|suppliers?|complaints?)\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class RouteDecision:
+    """Deterministic server-side route choice and audit-safe reason code."""
+
+    target: RouteTarget
+    reason: str
+
+
+def _has_active_mcp(read_tools: Mapping[str, object], short_name: str) -> bool:
+    return f"mcp.{short_name}" in read_tools
+
+
+def decide_copilot_route(
+    *,
+    intent: str,
+    in_domain: bool,
+    user_message: str,
+    read_tools: Mapping[str, object],
+    dynamic_analytics_enabled: bool,
+) -> RouteDecision:
+    """Select CopilotGraph route deterministically on the server.
+
+    Precedence:
+      1. Out-of-domain / excluded / clarification -> clarify_or_decline_node
+      2. Action requests -> propose_action_node
+      3. Planning requests -> plan_node
+      4. Dynamic analytics disabled -> retrieve_or_analyze (Path A unchanged)
+      5. Parameter-aware active approved MCP tool match -> retrieve_or_analyze
+      6. Simple direct internal capability match -> retrieve_or_analyze
+      7. Eligible novel analytical question -> dynamic_analytics_node (Path B)
+      8. Default fallback -> retrieve_or_analyze (Path A)
+    """
+    if not in_domain or intent in ("out_of_domain", "clarification"):
+        return RouteDecision("clarify_or_decline_node", "guardrail_or_clarification")
+    if intent == "action":
+        return RouteDecision("propose_action_node", "supported_action_path")
+    if intent == "planning":
+        return RouteDecision("plan_node", "planning_path")
+    if not dynamic_analytics_enabled:
+        return RouteDecision("retrieve_or_analyze", "dynamic_analytics_disabled")
+
+    msg = user_message.strip()
+
+    # 5. Parameter-aware active approved MCP tool precedence (Path A)
+    if _has_active_mcp(read_tools, "check_store_weather") and _WEATHER_RE.search(msg):
+        return RouteDecision("retrieve_or_analyze", "mcp_weather_precedence")
+    if _has_active_mcp(read_tools, "check_competitor_prices") and _COMPETITOR_RE.search(msg):
+        return RouteDecision("retrieve_or_analyze", "mcp_competitor_prices_precedence")
+    if _has_active_mcp(read_tools, "get_local_events_calendar") and _EVENTS_RE.search(msg):
+        return RouteDecision("retrieve_or_analyze", "mcp_local_events_precedence")
+    # get_supplier_delivery_eta requires a valid supplier_code; generic POs stay on Path A ERP.
+    if (
+        _has_active_mcp(read_tools, "get_supplier_delivery_eta")
+        and _ETA_RE.search(msg)
+        and _SUPPLIER_CODE_RE.search(msg)
+    ):
+        return RouteDecision("retrieve_or_analyze", "mcp_supplier_eta_precedence")
+    # calculate_reorder_quantity requires numeric stock/rate/lead-time inputs.
+    if (
+        _has_active_mcp(read_tools, "calculate_reorder_quantity")
+        and _REORDER_CALC_RE.search(msg)
+        and len(_NUMBER_RE.findall(msg)) >= 3
+    ):
+        return RouteDecision("retrieve_or_analyze", "mcp_reorder_calc_precedence")
+
+    # 6. Eligible novel analytical question vs. direct single-tool internal lookup
+    has_analytical_shape = bool(_ANALYTICAL_SHAPE_RE.search(msg))
+    if _DIRECT_INTERNAL_RE.search(msg) and not has_analytical_shape:
+        return RouteDecision("retrieve_or_analyze", "direct_internal_capability")
+
+    if has_analytical_shape and intent in ("information_retrieval", "analysis"):
+        return RouteDecision("dynamic_analytics_node", "eligible_novel_analytics")
+
+    return RouteDecision("retrieve_or_analyze", "default_path_a")
