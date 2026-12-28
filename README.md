@@ -85,18 +85,68 @@ This platform combines three capabilities inside one multi-tenant web applicatio
 
 ## System Architecture
 
+The diagram below shows the current implemented architecture (migrations `0001`–`0019`, Dynamic Analytics Milestones 0–7, RLS stabilization `54c056b`), including trust boundaries between the LLM provider, application runtime role (`app_runtime`), and isolated analytics role (`analytics_readonly`).
+
 ```mermaid
 flowchart TB
-  Users["Users<br/>(Administrator & Store Manager)"] --> Frontend["Frontend<br/>React 19 + TypeScript + Vite"]
-  Frontend -->|"/api/v1/*"| Backend["Backend API<br/>FastAPI + Auth / RBAC"]
+  subgraph Client["Client (Browser)"]
+    FE["React 19 + TypeScript + Vite<br/>(Manager & Administrator UI)"]
+  end
 
-  Backend --> AI["AI & Business Logic<br/>LangGraph Copilot • Monitoring • Policy / Workflow Engine • MCP"]
-  AI --> Data["Data & Execution<br/>PostgreSQL 16 (FORCE RLS) • Background Worker • Simulated Systems"]
+  subgraph API["Backend API Trust Boundary (FastAPI)"]
+    Auth["Auth & RBAC (deps.py)<br/>JWT + Refresh Rotation + security_ctx"]
+    Graph["LangGraph CopilotGraph<br/>decide_copilot_route()"]
+    PathA["Path A — Direct & MCP<br/>Internal Adapters (PII/UUID Redacted)<br/>+ Approved MCP (SSRF-Pinned HTTP)"]
+    PathB["Path B — Dynamic Analytics<br/>(flag default=false; enabled in demo)<br/>AnalyticsQueryPlan -> Catalog Validator<br/>-> Parameterized SQL Compiler"]
+    Gov["Governed Actions<br/>ActionProposal -> PolicyEngine<br/>-> HApproval -> Verification"]
+    AnaSvc["AnalyticsService<br/>30s Single-Use Ticket + Audit<br/>+ Restore Caller security_ctx"]
+  end
 
-  Backend -.-> Obs["Observability<br/>Structured JSON Logs & OpenTelemetry"]
-  Data -.-> Obs
-  Obs -.->|"Optional (off by default)"| Langfuse["Langfuse v4<br/>(requires credentials)"]
+  subgraph LLM["External LLM Boundary (No DB Access / No Raw SQL)"]
+    Provider["LLMProvider<br/>GeminiLLMProvider (bounded 429 retry)<br/>/ MockLLMProvider (tests)"]
+  end
+
+  subgraph Worker["Background Execution (Independent Process)"]
+    ExecW["Execution Worker CLI<br/>FOR UPDATE SKIP LOCKED<br/>+ Lease Recovery & Retries"]
+  end
+
+  subgraph MCPExt["External Systems"]
+    MCPSrv["Approved MCP Servers<br/>(Streamable HTTP, Fernet Creds)"]
+  end
+
+  subgraph PG["PostgreSQL 16 (Migrations 0001-0019)"]
+    AppDB[("app_runtime Role<br/>FORCE RLS • NOBYPASSRLS<br/>Domain Tables • Conversations<br/>audit_logs • Tickets • Job Queue")]
+    AnaDB[("analytics_readonly Role<br/>NOBYPASSRLS • NOINHERIT • Read-Only<br/>16 security_invoker Views<br/>+ fn_sales_inventory_window")]
+  end
+
+  subgraph Obs["Observability (Separate from Business Audit)"]
+    Otel["Structured JSON Logs + OpenTelemetry<br/>(Optional Langfuse v4, off by default)"]
+  end
+
+  FE -->|"/api/v1/* (Bearer JWT)"| Auth
+  Auth --> Graph
+  Graph -->|"Classify / Plan / Synthesize<br/>(<untrusted_data>)"| Provider
+  Graph -->|"Direct / MCP / flag=false"| PathA
+  Graph -->|"Eligible analytics & flag=true"| PathB
+  Graph -->|"Action intent"| Gov
+
+  PathA -->|"SSRF-pinned JSON-RPC"| MCPSrv
+  PathA --> AppDB
+  PathB --> AnaSvc
+  AnaSvc -->|"Issue Ticket + Audit<br/>Commit + Restore security_ctx"| AppDB
+  AnaSvc -->|"Claim Ticket + transaction_read_only=on"| AnaDB
+
+  Gov -->|"Persist Proposal / HApproval / Job"| AppDB
+  ExecW -->|"Claim & Verify Jobs"| AppDB
+  API -.-> Otel
+  ExecW -.-> Otel
 ```
+
+> **Trust Boundaries:**
+> - **LLM isolation:** `GeminiLLMProvider` never connects to PostgreSQL and never generates executable SQL. Untrusted tool outputs and analytics results are wrapped in `<untrusted_data>`.
+> - **Application vs. Analytics DB separation:** Operational reads/writes use `app_runtime` under `FORCE ROW LEVEL SECURITY`. Dynamic Analytics queries execute strictly over a dedicated pooled `analytics_readonly` engine (`NOINHERIT`, zero `app_runtime` membership) using single-use 30-second tickets and `SET LOCAL transaction_read_only = on`. After committing the ticket on `app_db`, the caller's original transaction-scoped `security_ctx` is restored.
+> - **Feature flag:** `COPILOT_DYNAMIC_ANALYTICS_ENABLED` defaults to `false` in `backend/src/app/core/config.py` and is enabled only via process-level configuration in the dedicated demo environment.
+> - **No Redis / Weaviate / Kubernetes:** Queuing, scheduling, memory, and analytics run directly on PostgreSQL.
 
 ### How a Request Flows
 1. A **Manager** or **Administrator** interacts with the **React** dashboard, which calls `/api/v1/*` on **FastAPI** (proxied in development by Vite or in Docker by Nginx).

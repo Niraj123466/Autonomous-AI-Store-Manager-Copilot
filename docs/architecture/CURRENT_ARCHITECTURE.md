@@ -6,7 +6,73 @@
 
 ---
 
-## 1. High-Level Existing System Architecture
+## 0. Current Implemented Architecture (Latest — Migrations `0001`–`0019`)
+
+This diagram reflects the **current implemented system**, including Dynamic Analytics (Milestones 0–7), previous-period comparisons, single-use analytics tickets, `analytics_readonly` role separation, caller `security_ctx` restoration (`54c056b`), Path A PII/UUID redaction (`aabe854`), bounded Gemini `429` retries, MCP governance, and `PolicyEngine`/`HApproval`. For full Dynamic Analytics details, see [`DYNAMIC_ANALYTICS.md`](DYNAMIC_ANALYTICS.md).
+
+```mermaid
+flowchart TB
+  subgraph Client["Client (Browser)"]
+    FE["React 19 + TypeScript + Vite<br/>(Manager & Administrator UI)"]
+  end
+
+  subgraph API["Backend API Trust Boundary (FastAPI)"]
+    Auth["Auth & RBAC (deps.py)<br/>JWT + Refresh Rotation + security_ctx"]
+    Graph["LangGraph CopilotGraph<br/>decide_copilot_route()"]
+    PathA["Path A — Direct & MCP<br/>Internal Adapters (PII/UUID Redacted)<br/>+ Approved MCP (SSRF-Pinned HTTP)"]
+    PathB["Path B — Dynamic Analytics<br/>(flag default=false; enabled in demo)<br/>AnalyticsQueryPlan -> Catalog Validator<br/>-> Parameterized SQL Compiler"]
+    Gov["Governed Actions<br/>ActionProposal -> PolicyEngine<br/>-> HApproval -> Verification"]
+    AnaSvc["AnalyticsService<br/>30s Single-Use Ticket + Audit<br/>+ Restore Caller security_ctx"]
+  end
+
+  subgraph LLM["External LLM Boundary (No DB Access / No Raw SQL)"]
+    Provider["LLMProvider<br/>GeminiLLMProvider (bounded 429 retry)<br/>/ MockLLMProvider (tests)"]
+  end
+
+  subgraph Worker["Background Execution (Independent Process)"]
+    ExecW["Execution Worker CLI<br/>FOR UPDATE SKIP LOCKED<br/>+ Lease Recovery & Retries"]
+  end
+
+  subgraph MCPExt["External Systems"]
+    MCPSrv["Approved MCP Servers<br/>(Streamable HTTP, Fernet Creds)"]
+  end
+
+  subgraph PG["PostgreSQL 16 (Migrations 0001-0019)"]
+    AppDB[("app_runtime Role<br/>FORCE RLS • NOBYPASSRLS<br/>Domain Tables • Conversations<br/>audit_logs • Tickets • Job Queue")]
+    AnaDB[("analytics_readonly Role<br/>NOBYPASSRLS • NOINHERIT • Read-Only<br/>16 security_invoker Views<br/>+ fn_sales_inventory_window")]
+  end
+
+  subgraph Obs["Observability (Separate from Business Audit)"]
+    Otel["Structured JSON Logs + OpenTelemetry<br/>(Optional Langfuse v4, off by default)"]
+  end
+
+  FE -->|"/api/v1/* (Bearer JWT)"| Auth
+  Auth --> Graph
+  Graph -->|"Classify / Plan / Synthesize<br/>(<untrusted_data>)"| Provider
+  Graph -->|"Direct / MCP / flag=false"| PathA
+  Graph -->|"Eligible analytics & flag=true"| PathB
+  Graph -->|"Action intent"| Gov
+
+  PathA -->|"SSRF-pinned JSON-RPC"| MCPSrv
+  PathA --> AppDB
+  PathB --> AnaSvc
+  AnaSvc -->|"Issue Ticket + Audit<br/>Commit + Restore security_ctx"| AppDB
+  AnaSvc -->|"Claim Ticket + transaction_read_only=on"| AnaDB
+
+  Gov -->|"Persist Proposal / HApproval / Job"| AppDB
+  ExecW -->|"Claim & Verify Jobs"| AppDB
+  API -.-> Otel
+  ExecW -.-> Otel
+```
+
+> **Implementation status notes:**
+> - **Implemented:** FastAPI, React/TypeScript, PostgreSQL (`FORCE RLS`), `app_runtime`/`analytics_readonly` separation, LangGraph Copilot (Path A + Path B Dynamic Analytics), MCP Streamable HTTP registry, `MON-*`/`AUT-*`, `PolicyEngine`, `HApproval`, background worker CLI, Admin-only `Activity Builder`.
+> - **Configurable (default off):** `COPILOT_DYNAMIC_ANALYTICS_ENABLED=false` (enabled via process env in the dedicated `store_manager_demo` demo setup), `LANGFUSE_ENABLED=false`.
+> - **Not implemented / not used:** Redis, Celery, Weaviate/external vector DB, Kubernetes manifests.
+
+---
+
+## 1. Historical Phase 0 Baseline Architecture (Pre-Dynamic Analytics)
 
 The Autonomous AI Store Manager is currently a modular monolith built with a **FastAPI** backend (synchronous SQLAlchemy 2.0 + PostgreSQL 15+), a **LangGraph + Google Gemini** conversational copilot, a **PostgreSQL-backed worker CLI** for autonomous execution, and a **React 19 + TypeScript** supervisor dashboard.
 
