@@ -54,28 +54,23 @@ This platform combines three capabilities inside one multi-tenant web applicatio
 - **High-impact `[H]` actions** (such as `AUT-12` / `AUT-13` and purchase orders) create a formal `HApprovalRequest` and wait on `/approvals` until a manager explicitly approves or rejects them.
 - Chat confirmation is intentionally separate from formal approval records.
 
-### 5. Workflow and Policy Engine *(Extensibility Infrastructure)*
-- Universal capability registry and deterministic policy engine evaluating execution permissions before mutating state.
-- Declarative JSON DAG workflow engine (`WorkflowValidator`, restricted AST condition evaluator, scheduler, and step runner) backed by PostgreSQL queues.
-- Underlying workflow and trigger APIs (`/api/v1/workflows/*`, `/api/v1/activities/nl-draft`) remain available as backend extensibility infrastructure. The visual Activity Builder UI is intentionally excluded from the primary Manager-facing navigation and demonstration flow.
-
-### 6. MCP Integration
+### 5. MCP Integration
 - Dynamic Streamable HTTP Model Context Protocol (MCP) registry for Administrators (`/mcp`).
 - Supports **both** stateless MCP `2026-07-28` and stateful `2025-03-26` / `2025-06-18` / `2025-11-25` servers (automatic fallback handshake with `Mcp-Session-Id`).
 - Discovered external tools default to **`pending_approval`**, **`inactive`**, and **`write`** classification (fail-closed) until explicitly governed by an Administrator.
 
-### 7. Multi-Tenant Security
+### 6. Multi-Tenant Security
 - Argon2id password hashing, short-lived JWT access tokens, and opaque refresh-token rotation with replay detection.
 - `Administrator` and `Manager` RBAC enforced server-side.
 - Organization- and store-level tenant isolation reinforced by PostgreSQL `FORCE ROW LEVEL SECURITY` (`app_runtime` role) and separate `analytics_readonly` ticket-based access.
 
-### 8. Audit Logging and Observability
+### 7. Audit Logging and Observability
 - Append-only business `audit_logs` with secret redaction and role/store visibility filtering.
 - Structured JSON logging with request, trace, and span IDs.
-- OpenTelemetry tracing and metrics across FastAPI, SQLAlchemy, HTTPX, background jobs, and workflows.
+- OpenTelemetry tracing and metrics across FastAPI, SQLAlchemy, HTTPX, and background jobs.
 - Optional Langfuse v4 tracing integration (disabled by default until configured with credentials).
 
-### 9. Administrator Capabilities
+### 8. Administrator Capabilities
 - Multi-store selector scoped to the administrator's organization.
 - Manager provisioning, listing, and deactivation (`/users`).
 - External MCP server registration, validation, tool discovery, approval, activation, and config sync (`/mcp`).
@@ -194,7 +189,6 @@ flowchart TB
 
 - **Manager**: Scoped to one assigned store; cannot access `/mcp`, `/users`, or other stores.
 - **Administrator**: Scoped to their organization; can switch between stores in their organization, manage users, govern MCP integrations, and view organization-wide audit logs.
-- **Activity Builder**: Backend workflow APIs and the **Admin-only** `/activity-builder` route remain available in the Administrator sidebar (`adminOnly: true`). Store Managers cannot access Activity Builder.
 
 ---
 
@@ -251,11 +245,11 @@ flowchart TB
 
 ---
 
-## Autonomous Execution and Workflow Processing
+## Autonomous Execution
 
 - **Monitoring vs. Autonomous Execution**: Monitoring (`MON-*`) detects and prioritizes issues without mutating operational records. Autonomous execution (`AUT-*`) processes eligible actions within deterministic policy rules.
 - **Capability Registry & Policy Engine**: Capabilities declare metadata, risk level, and schemas; the deterministic `PolicyEngine` evaluates rules before executing internal or external capabilities.
-- **PostgreSQL-Backed Job Queue**: Both autonomous execution jobs and workflow steps are queued in PostgreSQL tables and processed by the independent worker CLI (`python -m app.cli run-execution-worker`).
+- **PostgreSQL-Backed Job Queue**: Autonomous execution jobs are queued in PostgreSQL tables and processed by the independent worker CLI (`python -m app.cli run-execution-worker`).
 - **Concurrency Safety**: Workers claim queued work using PostgreSQL `FOR UPDATE SKIP LOCKED` with lease timeouts, preventing multiple worker instances from double-claiming the same job while supporting crash recovery and bounded retries.
 - **Formal Human Approval**: High-impact actions pause in `awaiting_approval` until a manager approves them on `/approvals`, which re-queues execution for the worker rather than running mutations inline from the HTTP request.
 
@@ -268,8 +262,8 @@ The observability layer (`backend/src/app/observability/`) is built separately f
 - **Business audit logs** (`audit_logs`) answer *who did what business action and what the outcome was* (visible to users/admins in `/audit-logs`).
 - **Technical observability** answers *how the system behaved*:
   - Structured JSON logging (`LOG_FORMAT=json`, `LOG_LEVEL=INFO`) enriched with `request_id`, `trace_id`, and `span_id`.
-  - OpenTelemetry tracing and metrics (`OTEL_ENABLED=true`, optional OTLP export via `OTEL_EXPORTER_OTLP_ENDPOINT`) across FastAPI, SQLAlchemy, HTTPX, the worker loop, and workflows.
-  - Trace context propagation across queued background jobs and workflow steps (`propagation.py`).
+  - OpenTelemetry tracing and metrics (`OTEL_ENABLED=true`, optional OTLP export via `OTEL_EXPORTER_OTLP_ENDPOINT`) across FastAPI, SQLAlchemy, HTTPX, and the worker loop.
+  - Trace context propagation across queued background jobs (`propagation.py`).
   - Automatic redaction of sensitive keys and payloads (`redaction.py`); AI prompt/output capture is off by default (`OBSERVABILITY_CAPTURE_AI_CONTENT=false`).
   - **Optional Langfuse v4 integration** (`LANGFUSE_ENABLED=false` by default): shares the active OpenTelemetry `TracerProvider` when enabled with `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`. Live export to Langfuse Cloud/self-hosted requires real credentials and is not active by default.
 
@@ -371,11 +365,11 @@ autonomous-store-manager/
 │   │   ├── api/v1/              # FastAPI routers (/auth, /stores, /copilot, /monitoring, /mcp, ...)
 │   │   ├── core/                # Settings validation, JWT/Argon2 security, RBAC dependencies
 │   │   ├── db/                  # SQLAlchemy session factories & transaction security_ctx helpers
-│   │   ├── models/              # ORM models (tenants, POS/ERP/WMS/HR, Copilot, workflows, MCP)
+│   │   ├── models/              # ORM models (tenants, POS/ERP/WMS/HR, Copilot, MCP)
 │   │   ├── observability/       # JSON logging, OpenTelemetry, trace propagation, redaction, Langfuse
 │   │   ├── repositories/        # Data-access layer
 │   │   ├── schemas/             # Pydantic request/response contracts
-│   │   └── services/            # Business logic, LangGraph Copilot, monitoring, policy, workflows
+│   │   └── services/            # Business logic, LangGraph Copilot, monitoring, policy
 │   └── tests/                   # Unit & PostgreSQL integration tests
 ├── docker/postgres/             # PostgreSQL role initialization script
 ├── frontend/
@@ -428,7 +422,7 @@ npm run build
 ## Current Limitations and Future Scope
 
 - **Simulated retail systems**: POS, ERP, WMS, HR, and Task Desk use PostgreSQL-backed simulated adapters rather than live external retail ERP/POS vendors.
-- **External MCP servers**: Streamable HTTP MCP servers (`2026-07-28` and `2025-x`) are supported; local `stdio` CLI MCP servers are intentionally excluded. Some admin controls (such as overriding MCP tool `read_only`/`write` classification via `PATCH /api/v1/mcp/tools/{id}/classification` and editing existing workflow trigger cron/event filters via `PATCH /api/v1/workflows/triggers/{id}`) are currently API-only.
+- **External MCP servers**: Streamable HTTP MCP servers (`2026-07-28` and `2025-x`) are supported; local `stdio` CLI MCP servers are intentionally excluded. Some admin controls (such as overriding MCP tool `read_only`/`write` classification via `PATCH /api/v1/mcp/tools/{id}/classification`) are also supported via the API.
 - **Copilot domain guardrails & external MCP tools**: The intent classifier prioritizes core supermarket operations and may classify unrelated external MCP requests (such as software documentation wikis) as `out_of_domain`.
 - **Langfuse live export**: Optional Langfuse v4 integration is wired into the codebase and disabled by default (`LANGFUSE_ENABLED=false`); live export requires configured credentials and is not verified against a live Langfuse instance in this repository.
 - **Intentionally deferred**: RAG/document retrieval pipelines, real-time voice interfaces, and Kubernetes deployment manifests are not implemented.

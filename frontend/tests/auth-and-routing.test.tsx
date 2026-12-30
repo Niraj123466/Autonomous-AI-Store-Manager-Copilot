@@ -59,14 +59,18 @@ describe("Authentication and Role-Based Routing", () => {
     expect(screen.queryByRole("heading", { name: /Activity Builder/i })).not.toBeInTheDocument();
   });
 
-  it("shows store selector and admin routes for Administrator", async () => {
+  it("shows store selector and admin routes for Administrator without Activity Builder", async () => {
     baseMock(ADMIN_USER, [DEMO_STORE_1, DEMO_STORE_2]);
-    renderApp(["/"], ADMIN_USER);
+    renderApp(["/activity-builder"], ADMIN_USER);
     const selector = await screen.findByLabelText("Active Store");
     expect(selector).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: /Store Overview/i })).toBeInTheDocument();
+    });
     expect(screen.getByText("Connected Systems (MCP)")).toBeInTheDocument();
     expect(screen.getByText("User Management")).toBeInTheDocument();
-    expect(screen.getByText("Activity Builder")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Activity Builder/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /Activity Builder/i })).not.toBeInTheDocument();
   });
 
   it("opens and closes mobile navigation drawer while keeping Sign out accessible (UI-003, UI-004)", async () => {

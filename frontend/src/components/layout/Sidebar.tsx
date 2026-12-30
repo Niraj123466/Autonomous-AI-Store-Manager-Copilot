@@ -9,7 +9,6 @@ import {
   Server,
   Store,
   Users,
-  Workflow,
   X,
 } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
@@ -23,7 +22,6 @@ const NAV_ITEMS = [
   { to: "/audit-logs", label: "Audit Logs", icon: ScrollText, adminOnly: false },
   { to: "/mcp", label: "Connected Systems (MCP)", icon: Server, adminOnly: true },
   { to: "/users", label: "User Management", icon: Users, adminOnly: true },
-  { to: "/activity-builder", label: "Activity Builder", icon: Workflow, adminOnly: true },
 ];
 
 export function Sidebar({
