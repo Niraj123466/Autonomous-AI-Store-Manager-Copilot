@@ -3,10 +3,10 @@
 This module is the SOLE source of SQL identifiers for compiled analytics queries.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
-FieldDataType = Literal["string", "numeric", "date", "timestamp", "uuid"]
+FieldDataType = Literal["string", "numeric", "date", "timestamp", "uuid", "boolean"]
 
 FORBIDDEN_SCOPE_FIELDS: frozenset[str] = frozenset(
     {"organization_id", "store_id", "store_code"}
@@ -56,6 +56,15 @@ class FieldSpec:
 
 
 @dataclass(frozen=True)
+class CalculatedMetricSpec:
+    """Server-controlled SQL aggregate expression for a named calculated metric."""
+
+    key: str
+    sql_expr: str
+    description: str
+
+
+@dataclass(frozen=True)
 class DatasetSpec:
     """Immutable allowlist definition for one curated analytics view or SQL function."""
 
@@ -70,6 +79,7 @@ class DatasetSpec:
     max_filters: int = 10
     min_group_size: int = 1
     max_date_window_days: int = 366
+    calculated_metrics: dict[str, CalculatedMetricSpec] = field(default_factory=dict)
 
 
 def _f(
@@ -95,6 +105,10 @@ def _field_map(*items: FieldSpec) -> dict[str, FieldSpec]:
     return {item.name: item for item in items}
 
 
+def _calc_map(*items: CalculatedMetricSpec) -> dict[str, CalculatedMetricSpec]:
+    return {item.key: item for item in items}
+
+
 ANALYTICS_DATASET_CATALOG: dict[str, DatasetSpec] = {
     "daily_sales": DatasetSpec(
         key="daily_sales",
@@ -102,12 +116,20 @@ ANALYTICS_DATASET_CATALOG: dict[str, DatasetSpec] = {
         is_function=False,
         default_date_field="sale_date",
         fields=_field_map(
+            _f("store_name", "string"),
             _f("sku_code", "string", metric_allowed=True),
             _f("sku_name", "string"),
             _f("category", "string"),
             _f("sale_date", "date", is_date_axis=True, metric_allowed=True),
             _f("quantity", "numeric", groupable=False, metric_allowed=True),
             _f("total_amount", "numeric", groupable=False, metric_allowed=True),
+        ),
+        calculated_metrics=_calc_map(
+            CalculatedMetricSpec(
+                key="revenue_per_unit",
+                sql_expr="ROUND(SUM(total_amount) / NULLIF(SUM(quantity), 0), 2)",
+                description="Average selling price per unit sold.",
+            ),
         ),
     ),
     "pos_transactions": DatasetSpec(
@@ -120,6 +142,13 @@ ANALYTICS_DATASET_CATALOG: dict[str, DatasetSpec] = {
             _f("transaction_type", "string"),
             _f("occurred_at", "timestamp", is_date_axis=True, metric_allowed=True),
             _f("total_amount", "numeric", groupable=False, metric_allowed=True),
+        ),
+        calculated_metrics=_calc_map(
+            CalculatedMetricSpec(
+                key="avg_transaction_value",
+                sql_expr="ROUND(SUM(total_amount) / NULLIF(COUNT(id), 0), 2)",
+                description="Average POS transaction value (AOV / basket value).",
+            ),
         ),
     ),
     "pos_transaction_items": DatasetSpec(
@@ -209,6 +238,99 @@ ANALYTICS_DATASET_CATALOG: dict[str, DatasetSpec] = {
             _f("expected_delivery_at", "timestamp", is_date_axis=True),
             _f("received_at", "timestamp", is_date_axis=True),
         ),
+        calculated_metrics=_calc_map(
+            CalculatedMetricSpec(
+                key="total_po_spend",
+                sql_expr="ROUND(SUM(ordered_quantity * unit_cost), 2)",
+                description="Total purchase order spend (ordered_quantity * unit_cost).",
+            ),
+        ),
+    ),
+    "purchase_orders_enriched": DatasetSpec(
+        key="purchase_orders_enriched",
+        sql_source="analytics.v_purchase_orders_enriched",
+        is_function=False,
+        default_date_field="ordered_at",
+        fields=_field_map(
+            _f("po_number", "string", metric_allowed=True),
+            _f("supplier_code", "string"),
+            _f("supplier_name", "string"),
+            _f("sku_code", "string", metric_allowed=True),
+            _f("sku_name", "string"),
+            _f("category", "string"),
+            _f("ordered_quantity", "numeric", groupable=False, metric_allowed=True),
+            _f("unit_cost", "numeric", groupable=False, metric_allowed=True),
+            _f("line_total", "numeric", groupable=False, metric_allowed=True),
+            _f("status", "string"),
+            _f("ordered_at", "timestamp", is_date_axis=True, metric_allowed=True),
+            _f("expected_delivery_at", "timestamp", is_date_axis=True),
+            _f("received_at", "timestamp", is_date_axis=True),
+        ),
+    ),
+    "suppliers": DatasetSpec(
+        key="suppliers",
+        sql_source="analytics.v_suppliers",
+        is_function=False,
+        fields=_field_map(
+            _f("supplier_code", "string", metric_allowed=True),
+            _f("name", "string"),
+            _f("lead_time_days", "numeric", groupable=False, metric_allowed=True),
+            _f("is_active", "boolean"),
+        ),
+    ),
+    "sales_vs_targets": DatasetSpec(
+        key="sales_vs_targets",
+        sql_source="analytics.v_sales_vs_targets",
+        is_function=False,
+        default_date_field="sale_date",
+        fields=_field_map(
+            _f("sale_date", "date", is_date_axis=True, metric_allowed=True),
+            _f("units_sold", "numeric", groupable=False, metric_allowed=True),
+            _f("actual_sales", "numeric", groupable=False, metric_allowed=True),
+            _f("target_amount", "numeric", groupable=False, metric_allowed=True),
+            _f("variance_amount", "numeric", groupable=False, metric_allowed=True),
+            _f("attainment_pct", "numeric", groupable=False, metric_allowed=True),
+        ),
+        calculated_metrics=_calc_map(
+            CalculatedMetricSpec(
+                key="target_variance",
+                sql_expr="ROUND(SUM(actual_sales) - SUM(target_amount), 2)",
+                description="Actual sales minus target amount across the selected scope.",
+            ),
+            CalculatedMetricSpec(
+                key="target_attainment_pct",
+                sql_expr="ROUND((SUM(actual_sales) / NULLIF(SUM(target_amount), 0)) * 100.0, 2)",
+                description="Percentage of sales target achieved.",
+            ),
+        ),
+    ),
+    "shift_coverage_gap": DatasetSpec(
+        key="shift_coverage_gap",
+        sql_source="analytics.v_shift_coverage_gap",
+        is_function=False,
+        default_date_field="shift_date",
+        fields=_field_map(
+            _f("shift_date", "date", is_date_axis=True),
+            _f("role_required", "string"),
+            _f("scheduled_count", "numeric", groupable=False, metric_allowed=True),
+            _f("required_count", "numeric", groupable=False, metric_allowed=True),
+            _f("gap_count", "numeric", groupable=False, metric_allowed=True),
+        ),
+        calculated_metrics=_calc_map(
+            CalculatedMetricSpec(
+                key="staffing_gap",
+                sql_expr="SUM(scheduled_count) - SUM(required_count)",
+                description="Scheduled headcount minus required headcount (negative = shortage).",
+            ),
+            CalculatedMetricSpec(
+                key="coverage_pct",
+                sql_expr=(
+                    "ROUND((SUM(scheduled_count)::numeric / NULLIF(SUM(required_count), 0)) "
+                    "* 100.0, 2)"
+                ),
+                description="Percentage of required staffing covered by scheduled shifts.",
+            ),
+        ),
     ),
     "purchase_requisitions": DatasetSpec(
         key="purchase_requisitions",
@@ -243,6 +365,8 @@ ANALYTICS_DATASET_CATALOG: dict[str, DatasetSpec] = {
         fields=_field_map(
             _f("id", "uuid", groupable=False, filterable=False, metric_allowed=True),
             _f("shift_date", "date", is_date_axis=True),
+            _f("start_time", "timestamp", groupable=False, filterable=True, is_date_axis=True),
+            _f("end_time", "timestamp", groupable=False, filterable=True, is_date_axis=True),
             _f("role_required", "string"),
             _f("status", "string"),
         ),
@@ -254,6 +378,8 @@ ANALYTICS_DATASET_CATALOG: dict[str, DatasetSpec] = {
         default_date_field="shift_date",
         fields=_field_map(
             _f("shift_date", "date", is_date_axis=True),
+            _f("window_start", "timestamp", groupable=False, filterable=True, is_date_axis=True),
+            _f("window_end", "timestamp", groupable=False, filterable=True, is_date_axis=True),
             _f("role_required", "string"),
             _f("required_count", "numeric", groupable=False, metric_allowed=True),
         ),
@@ -268,6 +394,7 @@ ANALYTICS_DATASET_CATALOG: dict[str, DatasetSpec] = {
             _f("activity_id", "string"),
             _f("severity", "string"),
             _f("status", "string"),
+            _f("title", "string"),
             _f("first_detected_at", "timestamp", is_date_axis=True, metric_allowed=True),
             _f("last_observed_at", "timestamp", is_date_axis=True),
             _f("resolved_at", "timestamp", is_date_axis=True),
@@ -344,6 +471,23 @@ ANALYTICS_DATASET_CATALOG: dict[str, DatasetSpec] = {
             _f("total_units_sold", "numeric", groupable=False, metric_allowed=True),
             _f("total_revenue", "numeric", groupable=False, metric_allowed=True),
             _f("last_sale_date", "date", is_date_axis=True, metric_allowed=True),
+        ),
+        calculated_metrics=_calc_map(
+            CalculatedMetricSpec(
+                key="sell_through_pct",
+                sql_expr=(
+                    "ROUND((SUM(total_units_sold)::numeric / NULLIF(SUM(total_units_sold) + "
+                    "SUM(available_quantity), 0)) * 100.0, 2)"
+                ),
+                description="Units sold as a % of total units sold plus available stock.",
+            ),
+            CalculatedMetricSpec(
+                key="stock_to_reorder_ratio",
+                sql_expr=(
+                    "ROUND(SUM(available_quantity)::numeric / NULLIF(SUM(reorder_level), 0), 2)"
+                ),
+                description="Ratio of available stock to reorder level threshold.",
+            ),
         ),
     ),
 }

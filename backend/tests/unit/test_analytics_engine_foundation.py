@@ -36,7 +36,7 @@ def test_default_feature_flag_and_allowlists() -> None:
         {"v_operational_tasks", "v_customer_complaints", "v_service_tickets"}
     ) == AGGREGATION_ONLY_VIEWS
     assert AGGREGATION_ONLY_VIEWS.issubset(ALLOWED_ANALYTICS_VIEWS)
-    assert len(ALLOWED_ANALYTICS_VIEWS) == 16
+    assert len(ALLOWED_ANALYTICS_VIEWS) == 20
 
 
 def test_production_rejects_min_group_size_below_five() -> None:

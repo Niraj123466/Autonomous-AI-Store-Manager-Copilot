@@ -42,6 +42,7 @@ from app.services.capability_registry_service import (
     CapabilityNotFoundError,
     CapabilityRegistryService,
     CapabilityValidationError,
+    is_capability_executable,
 )
 from app.services.h_approval_service import HApprovalService
 from app.services.mcp_credentials import CredentialVault
@@ -520,6 +521,10 @@ class CapabilityExecutionService:
     ) -> dict[str, Any]:
         if store_id is None:
             raise CapabilityValidationError("Internal store capability requires store_id.")
+        if not is_capability_executable("internal", capability_key):
+            raise CapabilityExecutionError(
+                f"Internal capability '{capability_key}' has no registered execution handler."
+            )
 
         if capability_key == "internal.wms.list_inventory":
             wms = SimulatedWMSAdapter(self.db)

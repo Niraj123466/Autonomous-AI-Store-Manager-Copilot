@@ -25,9 +25,16 @@ _SCALAR_OP_SQL: dict[str, str] = {
 }
 
 
+def _escape_like_pattern(raw: str) -> str:
+    return raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _escape_like_prefix(prefix: str) -> str:
-    escaped = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"{escaped}%"
+    return f"{_escape_like_pattern(prefix)}%"
+
+
+def _escape_like_contains(term: str) -> str:
+    return f"%{_escape_like_pattern(term)}%"
 
 
 @dataclass(frozen=True)
@@ -59,6 +66,7 @@ def compile_analytics_query(validated: ValidatedAnalyticsQuery) -> CompiledAnaly
     select_parts: list[str] = []
     group_by_parts: list[str] = []
     order_allowed: dict[str, str] = {}
+    metric_sql_exprs: dict[str, str] = {}
 
     for dim in validated.dimensions:
         field_spec = spec.fields[dim]
@@ -77,6 +85,14 @@ def compile_analytics_query(validated: ValidatedAnalyticsQuery) -> CompiledAnaly
         expr = sql_tmpl.format(col=metric.field)
         select_parts.append(f"{expr} AS {metric.alias}")
         order_allowed[metric.alias] = metric.alias
+        metric_sql_exprs[metric.alias] = expr
+
+    for calc in validated.calculated_metrics:
+        calc_spec = spec.calculated_metrics[calc.key]
+        expr = calc_spec.sql_expr
+        select_parts.append(f"{expr} AS {calc.alias}")
+        order_allowed[calc.alias] = calc.alias
+        metric_sql_exprs[calc.alias] = expr
 
     # Source clause (always static catalog identifier; function takes bound store-clock dates)
     if spec.is_function:
@@ -124,6 +140,10 @@ def compile_analytics_query(validated: ValidatedAnalyticsQuery) -> CompiledAnaly
             assert isinstance(flt.value, str)
             pat_ph = bind(_escape_like_prefix(flt.value))
             where_clauses.append(f"{col} ILIKE {pat_ph} ESCAPE '\\'")
+        elif op == "ilike_contains":
+            assert isinstance(flt.value, str)
+            pat_ph = bind(_escape_like_contains(flt.value))
+            where_clauses.append(f"{col} ILIKE {pat_ph} ESCAPE '\\'")
 
     sql_parts: list[str] = [
         f"SELECT {', '.join(select_parts)}",
@@ -131,11 +151,19 @@ def compile_analytics_query(validated: ValidatedAnalyticsQuery) -> CompiledAnaly
     ]
     if where_clauses:
         sql_parts.append(f"WHERE {' AND '.join(where_clauses)}")
-    if validated.metrics and group_by_parts:
+    has_agg = bool(validated.metrics or validated.calculated_metrics)
+    if (has_agg or validated.date_grain is not None) and group_by_parts:
         sql_parts.append(f"GROUP BY {', '.join(group_by_parts)}")
+    having_clauses: list[str] = []
     if spec.aggregation_only:
         min_ph = bind(validated.min_group_size)
-        sql_parts.append(f"HAVING COUNT(*) >= {min_ph}")
+        having_clauses.append(f"COUNT(*) >= {min_ph}")
+    for hv in validated.having:
+        hv_expr = metric_sql_exprs[hv.metric]
+        hv_ph = bind(hv.value)
+        having_clauses.append(f"{hv_expr} {_SCALAR_OP_SQL[hv.operator]} {hv_ph}")
+    if having_clauses:
+        sql_parts.append(f"HAVING {' AND '.join(having_clauses)}")
 
     order_parts: list[str] = []
     for ob in validated.order_by:
@@ -161,7 +189,9 @@ def compile_analytics_query(validated: ValidatedAnalyticsQuery) -> CompiledAnaly
             "dataset": spec.key,
             "dimensions": list(validated.dimensions),
             "metrics": [m.alias for m in validated.metrics],
+            "calculated_metrics": [c.key for c in validated.calculated_metrics],
             "filter_count": len(validated.filters),
+            "having_count": len(validated.having),
             "aggregation_only": spec.aggregation_only,
             "limit": validated.limit,
         },
@@ -254,7 +284,9 @@ def build_comparison_payload(
     assert validated.date_range is not None
     assert validated.comparison_range is not None
     dims = list(validated.dimensions)
-    metric_aliases = [m.alias for m in validated.metrics]
+    metric_aliases = [m.alias for m in validated.metrics] + [
+        c.alias for c in validated.calculated_metrics
+    ]
 
     payload: dict[str, Any] = {
         "current_period": {

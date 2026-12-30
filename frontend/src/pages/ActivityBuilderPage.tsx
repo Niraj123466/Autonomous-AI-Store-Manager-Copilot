@@ -21,8 +21,10 @@ import {
   publishWorkflow,
   validateWorkflow,
 } from "../api/workflows";
+import { Button } from "../components/common/Button";
 import { TriggerManagementPanel } from "../components/workflows/TriggerManagementPanel";
 import { useStore } from "../context/StoreContext";
+import { useToast } from "../context/ToastContext";
 import {
   formatCapabilityDescription,
   formatDepartmentLabel,
@@ -86,7 +88,11 @@ export function ActivityBuilderPage() {
   const [nlSummary, setNlSummary] = useState<string | null>(null);
   const [stepExplanations, setStepExplanations] = useState<Record<string, string>>({});
 
-  const [busy, setBusy] = useState(false);
+  const [pendingAction, setPendingAction] = useState<
+    "generate" | "save" | "validate" | "publish" | "disable" | "archive" | null
+  >(null);
+  const busy = pendingAction !== null;
+  const toast = useToast();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -253,8 +259,8 @@ export function ActivityBuilderPage() {
   }
 
   async function handleGenerateNl() {
-    if (!nlGoal.trim()) return;
-    setBusy(true);
+    if (busy || !nlGoal.trim()) return;
+    setPendingAction("generate");
     setErrorMsg(null);
     setStatusMsg(null);
     try {
@@ -271,16 +277,21 @@ export function ActivityBuilderPage() {
       setActiveWorkflow(null);
       setIsDirty(true);
       setSelectedStepKey(res.steps_spec_json[0]?.step_key ?? null);
-      setStatusMsg("Generated draft from natural language. Review and save before publishing.");
+      const msg = "Generated draft from natural language. Review and save before publishing.";
+      setStatusMsg(msg);
+      toast.success("Workflow draft generated. Review and save before publishing.");
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to generate workflow draft.");
+      const msg = err instanceof Error ? err.message : "Failed to generate workflow draft.";
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
-      setBusy(false);
+      setPendingAction(null);
     }
   }
 
   async function handleSaveDraft() {
-    setBusy(true);
+    if (busy) return;
+    setPendingAction("save");
     setErrorMsg(null);
     setStatusMsg(null);
     try {
@@ -294,53 +305,68 @@ export function ActivityBuilderPage() {
       setValidation(null);
       setWorkflows((prev) => [saved, ...prev]);
       setStatusMsg(`Saved draft v${saved.version_number}. Run validation before publishing.`);
+      toast.success(`Saved draft v${saved.version_number}.`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to save draft.");
+      const msg = err instanceof Error ? err.message : "Failed to save draft.";
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
-      setBusy(false);
+      setPendingAction(null);
     }
   }
 
   async function handleValidate() {
+    if (busy) return;
     if (!activeWorkflow || isDirty) {
       setErrorMsg("Save your draft before validating.");
       return;
     }
-    setBusy(true);
+    setPendingAction("validate");
     setErrorMsg(null);
     try {
       const res = await validateWorkflow(activeWorkflow.id);
       setValidation(res);
       setStatusMsg(res.is_valid ? "Workflow passed validation." : "Validation found issues.");
+      if (res.is_valid) {
+        toast.success("Workflow passed validation.");
+      } else {
+        toast.error("Validation found issues. Review the details below.");
+      }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Validation failed.");
+      const msg = err instanceof Error ? err.message : "Validation failed.";
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
-      setBusy(false);
+      setPendingAction(null);
     }
   }
 
   async function handlePublish() {
+    if (busy) return;
     if (!activeWorkflow || isDirty || !validation?.is_valid) {
       setErrorMsg("Draft must be saved and validated before publishing.");
       return;
     }
-    setBusy(true);
+    setPendingAction("publish");
     setErrorMsg(null);
     try {
       const pub = await publishWorkflow(activeWorkflow.id);
       setActiveWorkflow(pub);
       setWorkflows((prev) => prev.map((w) => (w.id === pub.id ? pub : w)));
       setStatusMsg(`Published ${pub.workflow_key} v${pub.version_number}.`);
+      toast.success(`Published ${pub.workflow_key} v${pub.version_number}.`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Publish failed.");
+      const msg = err instanceof Error ? err.message : "Publish failed.";
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
-      setBusy(false);
+      setPendingAction(null);
     }
   }
 
   async function handleStatusAction(action: "disable" | "archive") {
-    if (!activeWorkflow) return;
-    setBusy(true);
+    if (busy || !activeWorkflow) return;
+    setPendingAction(action);
     setErrorMsg(null);
     try {
       const updated =
@@ -350,10 +376,13 @@ export function ActivityBuilderPage() {
       setActiveWorkflow(updated);
       setWorkflows((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
       setStatusMsg(`Workflow marked ${updated.status}.`);
+      toast.success(`Workflow marked ${updated.status}.`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Status update failed.");
+      const msg = err instanceof Error ? err.message : "Status update failed.";
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
-      setBusy(false);
+      setPendingAction(null);
     }
   }
 
@@ -381,6 +410,8 @@ export function ActivityBuilderPage() {
 
         <div className="flex flex-wrap items-center gap-2">
           <select
+            id="load-existing-workflow-select"
+            name="existing_workflow_id"
             aria-label="Load existing workflow"
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
             value={activeWorkflow?.id ?? ""}
@@ -392,6 +423,14 @@ export function ActivityBuilderPage() {
                 setSteps(found.steps_spec_json);
                 setIsDirty(false);
                 setValidation(null);
+                setNlSummary(null);
+                setStepExplanations({});
+                setErrorMsg(null);
+                setStatusMsg(
+                  found.status === "draft"
+                    ? "Loaded saved draft. Run validation before publishing."
+                    : null,
+                );
                 setSelectedStepKey(found.steps_spec_json[0]?.step_key ?? null);
               }
             }}
@@ -422,6 +461,8 @@ export function ActivityBuilderPage() {
         </div>
         <div className="flex flex-col gap-2 sm:flex-row">
           <textarea
+            id="nl-goal-textarea"
+            name="nl_goal"
             aria-label="Describe workflow goal"
             rows={2}
             className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-indigo-500 focus:outline-none"
@@ -429,15 +470,16 @@ export function ActivityBuilderPage() {
             value={nlGoal}
             onChange={(e) => setNlGoal(e.target.value)}
           />
-          <button
-            type="button"
+          <Button
+            variant="primary"
+            loading={pendingAction === "generate"}
+            loadingText="Generating..."
             disabled={busy || nlGoal.trim().length < 5}
+            icon={<Sparkles className="h-4 w-4" aria-hidden="true" />}
             onClick={() => void handleGenerateNl()}
-            className="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
           >
-            <Sparkles className="h-4 w-4" />
-            <span>Generate Draft</span>
-          </button>
+            Generate Draft
+          </Button>
         </div>
         {nlSummary && (
           <div className="mt-2 rounded-lg bg-indigo-50 p-2.5 text-xs text-indigo-900">
@@ -475,6 +517,8 @@ export function ActivityBuilderPage() {
             </button>
           </div>
           <input
+            id="capability-search-input"
+            name="capability_search"
             type="search"
             aria-label="Filter capabilities"
             placeholder="Search available actions..."
@@ -540,6 +584,7 @@ export function ActivityBuilderPage() {
               </label>
               <input
                 id="wf-key-input"
+                name="workflow_key"
                 type="text"
                 className="w-56 min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 font-mono text-xs sm:max-w-xs"
                 value={workflowKey}
@@ -547,56 +592,67 @@ export function ActivityBuilderPage() {
                   setWorkflowKey(e.target.value);
                   setIsDirty(true);
                   setValidation(null);
+                  setStatusMsg(null);
                 }}
               />
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={pendingAction === "save"}
+                loadingText="Saving..."
                 disabled={busy || steps.length === 0}
+                icon={<Save className="h-3.5 w-3.5" aria-hidden="true" />}
                 onClick={() => void handleSaveDraft()}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
-                <Save className="h-3.5 w-3.5" />
-                <span>Save Draft</span>
-              </button>
-              <button
-                type="button"
+                Save Draft
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={pendingAction === "validate"}
+                loadingText="Validating..."
                 disabled={busy || !activeWorkflow || isDirty}
+                icon={<CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />}
                 onClick={() => void handleValidate()}
-                className="inline-flex items-center gap-1 rounded-lg border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
               >
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                <span>Validate</span>
-              </button>
-              <button
-                type="button"
+                Validate
+              </Button>
+              <Button
+                variant="success"
+                size="sm"
+                loading={pendingAction === "publish"}
+                loadingText="Publishing..."
                 disabled={!canPublish}
+                icon={<PlayCircle className="h-3.5 w-3.5" aria-hidden="true" />}
                 onClick={() => void handlePublish()}
-                className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
               >
-                <PlayCircle className="h-3.5 w-3.5" />
-                <span>Publish</span>
-              </button>
+                Publish
+              </Button>
               {activeWorkflow && activeWorkflow.status === "published" && (
                 <>
-                  <button
-                    type="button"
+                  <Button
+                    variant="warning"
+                    size="sm"
+                    loading={pendingAction === "disable"}
+                    loadingText="Disabling..."
                     disabled={busy}
                     onClick={() => void handleStatusAction("disable")}
-                    className="rounded-lg border border-amber-300 px-2 py-1 text-xs text-amber-800 hover:bg-amber-50"
                   >
                     Disable
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    loading={pendingAction === "archive"}
+                    loadingText="Archiving..."
                     disabled={busy}
                     onClick={() => void handleStatusAction("archive")}
-                    className="rounded-lg border border-rose-300 px-2 py-1 text-xs text-rose-800 hover:bg-rose-50"
                   >
                     Archive
-                  </button>
+                  </Button>
                 </>
               )}
             </div>
@@ -753,6 +809,7 @@ export function ActivityBuilderPage() {
                 </label>
                 <input
                   id="step-key-input"
+                  name="step_key"
                   type="text"
                   className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
                   value={selectedStep.step_key}
@@ -776,6 +833,7 @@ export function ActivityBuilderPage() {
                   </label>
                   <select
                     id="step-capability-select"
+                    name="capability_key"
                     className="w-full rounded border border-slate-300 bg-white px-2.5 py-1.5"
                     value={selectedStep.capability_key ?? ""}
                     onChange={(e) =>
@@ -793,10 +851,15 @@ export function ActivityBuilderPage() {
 
               {selectedStep.step_type === "condition" && (
                 <div>
-                  <label className="mb-1 block font-medium text-slate-700">
+                  <label
+                    htmlFor="step-condition-input"
+                    className="mb-1 block font-medium text-slate-700"
+                  >
                     Condition Expression
                   </label>
                   <input
+                    id="step-condition-input"
+                    name="condition"
                     type="text"
                     aria-label="Condition Expression"
                     className="w-full rounded border border-slate-300 px-2.5 py-1.5 font-mono"
@@ -812,7 +875,7 @@ export function ActivityBuilderPage() {
 
               {selectedStep.step_type === "capability" && (
                 <div>
-                  <label className="mb-1 block font-medium text-slate-700">Input Mappings</label>
+                  <div className="mb-1 block font-medium text-slate-700">Input Mappings</div>
                   <div className="space-y-1.5 rounded border border-slate-200 p-2">
                     {Object.keys(
                       capMap.get(selectedStep.capability_key ?? "")?.input_schema_json
@@ -821,12 +884,18 @@ export function ActivityBuilderPage() {
                         {},
                     ).map((field) => {
                       const val = (selectedStep.input_mapping ?? {})[field];
+                      const fieldId = `step-input-${field}`;
                       return (
                         <div key={field} className="flex items-center gap-2">
-                          <span className="w-28 shrink-0 truncate font-mono text-[11px] text-slate-600">
+                          <label
+                            htmlFor={fieldId}
+                            className="w-28 shrink-0 truncate font-mono text-[11px] text-slate-600"
+                          >
                             {field}
-                          </span>
+                          </label>
                           <input
+                            id={fieldId}
+                            name={`input_${field}`}
                             type="text"
                             className="flex-1 rounded border border-slate-300 px-2 py-1 text-xs"
                             value={val === undefined ? "" : String(val)}
@@ -880,6 +949,7 @@ export function ActivityBuilderPage() {
                   </label>
                   <select
                     id="step-on-failure"
+                    name="on_failure"
                     aria-label="On Failure"
                     className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
                     value={selectedStep.on_failure ?? "fail_fast"}
@@ -903,6 +973,7 @@ export function ActivityBuilderPage() {
                   </label>
                   <input
                     id="step-max-retries"
+                    name="max_retries"
                     type="number"
                     min={0}
                     max={5}
@@ -929,6 +1000,7 @@ export function ActivityBuilderPage() {
                   </label>
                   <select
                     id="step-fallback-select"
+                    name="fallback_step_key"
                     aria-label="Fallback Step"
                     className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
                     value={selectedStep.fallback_step_key ?? ""}

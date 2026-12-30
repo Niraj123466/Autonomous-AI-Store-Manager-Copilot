@@ -535,3 +535,527 @@ def test_copilot_graph_previous_period_comparison_e2e(
                 )
         admin_eng.dispose()
 
+
+def test_copilot_graph_time_intelligence_and_followup_continuity(
+    test_database_url: str | None,
+    test_runtime_database_url: str | None,
+    test_analytics_database_url: str | None,
+) -> None:
+    """Verify E2 quarter/year grains, new relative periods, and E3 multi-turn follow-ups."""
+    if not (test_database_url and test_runtime_database_url and test_analytics_database_url):
+        pytest.skip("TEST_* database URLs not configured.")
+
+    from app.adapters.llm.base import LLMMessage
+    from app.models.task_desk import CustomerComplaint
+    from app.schemas.analytics_plan import AnalyticsFilter
+
+    admin_eng = create_engine(test_database_url, pool_pre_ping=True)
+    SessionAdmin = sessionmaker(bind=admin_eng, autoflush=False, autocommit=False)
+    tag = uuid.uuid4().hex[:6]
+
+    try:
+        with SessionAdmin() as db:
+            assert db.execute(text("SELECT current_database()")).scalar() == "store_manager_test"
+            org = Organization(code=f"mb-{tag}", name="Milestone B Org")
+            db.add(org)
+            db.flush()
+            s1 = Store(organization_id=org.id, code=f"MB1{tag[:3]}", name="MB S1", is_active=True)
+            s2 = Store(organization_id=org.id, code=f"MB2{tag[:3]}", name="MB S2", is_active=True)
+            db.add_all([s1, s2])
+            db.flush()
+            db.add(
+                SimulatedClock(
+                    store_id=s1.id,
+                    timezone="UTC",
+                    current_sim_time=datetime(2025, 6, 15, 12, 0, tzinfo=UTC),
+                )
+            )
+            mgr = User(
+                organization_id=org.id,
+                store_id=s1.id,
+                email=f"mb-{tag}@example.com",
+                full_name="MB Manager",
+                password_hash=hash_password("StrongPassword!123"),
+                role="Manager",
+                is_active=True,
+            )
+            sku_dairy = SKU(
+                store_id=s1.id,
+                sku_code="MB-D",
+                name="Milk",
+                category="Dairy",
+                unit_price=Decimal("5.00"),
+                reorder_level=5,
+            )
+            sku_bakery = SKU(
+                store_id=s1.id,
+                sku_code="MB-B",
+                name="Bread",
+                category="Bakery",
+                unit_price=Decimal("3.00"),
+                reorder_level=5,
+            )
+            sku_s2 = SKU(
+                store_id=s2.id,
+                sku_code="MB-S2",
+                name="Other Store Milk",
+                category="Dairy",
+                unit_price=Decimal("100.00"),
+                reorder_level=1,
+            )
+            db.add_all([mgr, sku_dairy, sku_bakery, sku_s2])
+            db.flush()
+            db.add_all(
+                [
+                    SalesRecord(
+                        store_id=s1.id,
+                        sku_id=sku_dairy.id,
+                        sale_date=date(2025, 5, 20),
+                        external_ref=f"mb-{tag}-d1",
+                        quantity=10,
+                        total_amount=Decimal("50.00"),
+                    ),
+                    SalesRecord(
+                        store_id=s1.id,
+                        sku_id=sku_bakery.id,
+                        sale_date=date(2025, 6, 10),
+                        external_ref=f"mb-{tag}-b1",
+                        quantity=4,
+                        total_amount=Decimal("12.00"),
+                    ),
+                    # Cross-store row that MUST stay hidden even on follow-ups
+                    SalesRecord(
+                        store_id=s2.id,
+                        sku_id=sku_s2.id,
+                        sale_date=date(2025, 6, 10),
+                        external_ref=f"mb-{tag}-s2",
+                        quantity=50,
+                        total_amount=Decimal("5000.00"),
+                    ),
+                    # Only 2 complaints (<5) -> must remain privacy-suppressed
+                    CustomerComplaint(
+                        store_id=s1.id,
+                        complaint_ref=f"mb-{tag}-c1",
+                        customer_name="Private",
+                        category="Dairy",
+                        description="Hidden",
+                        severity="high",
+                        reported_at=datetime(2025, 6, 10, 12, 0, tzinfo=UTC),
+                    ),
+                    CustomerComplaint(
+                        store_id=s1.id,
+                        complaint_ref=f"mb-{tag}-c2",
+                        customer_name="Private",
+                        category="Dairy",
+                        description="Hidden",
+                        severity="high",
+                        reported_at=datetime(2025, 6, 11, 12, 0, tzinfo=UTC),
+                    ),
+                ]
+            )
+            db.commit()
+            org_id, s1_id, s2_id, mgr_id = org.id, s1.id, s2.id, mgr.id
+
+        cfg = Settings(
+            app_env="test",
+            database_url=test_runtime_database_url,
+            migration_database_url=test_database_url,
+            analytics_database_url=test_analytics_database_url,
+            copilot_dynamic_analytics_enabled=True,
+        )
+        dispose_analytics_engine()
+        ana_svc = AnalyticsService(settings=cfg)
+
+        # Turn 1: Standalone sales by category for last 30 days (stores last_analytics_plan)
+        llm_t1 = MockLLMProvider(
+            structured_responses=[
+                IntentClassification(intent="analysis", in_domain=True),
+                AnalyticsQueryPlan(
+                    dataset="daily_sales",
+                    dimensions=["category"],
+                    metrics=[AnalyticsMetric(agg="sum", field="total_amount", alias="revenue")],
+                    date_range=AnalyticsDateRange(
+                        date_field="sale_date", relative_period="last_30_days"
+                    ),
+                    order_by=[AnalyticsOrderBy(field="revenue", direction="desc")],
+                ),
+            ],
+            tool_responses=[LLMToolResult(text="Dairy led with $50.00, Bakery had $12.00.")],
+        )
+        with SessionAdmin() as db:
+            g1 = CopilotGraph(
+                db=db, llm_provider=llm_t1, settings=cfg,
+                analytics_service=ana_svc, dynamic_analytics_enabled=True,
+            )
+            res1 = g1.run_turn(
+                user_message="Show sales by category for the last 30 days.",
+                history=[], organization_id=org_id, store_id=s1_id,
+                user_id=mgr_id, role="Manager",
+            )
+        prior_plan = res1["evidence"]["last_analytics_plan"]
+        assert prior_plan["dataset"] == "daily_sales"
+        assert res1["analytics_meta"]["row_count"] == 2
+
+        # Turn 2: Follow-up "Now show only Dairy." receives prior_analytics_plan + history in synth
+        llm_t2 = MockLLMProvider(
+            structured_responses=[
+                IntentClassification(intent="information_retrieval", in_domain=True),
+                AnalyticsQueryPlan(
+                    dataset="daily_sales",
+                    dimensions=["category"],
+                    metrics=[AnalyticsMetric(agg="sum", field="total_amount", alias="revenue")],
+                    filters=[AnalyticsFilter(field="category", operator="eq", value="Dairy")],
+                    date_range=AnalyticsDateRange(
+                        date_field="sale_date", relative_period="last_30_days"
+                    ),
+                ),
+            ],
+            tool_responses=[LLMToolResult(text="Dairy revenue was $50.00.")],
+        )
+        with SessionAdmin() as db:
+            g2 = CopilotGraph(
+                db=db, llm_provider=llm_t2, settings=cfg,
+                analytics_service=ana_svc, dynamic_analytics_enabled=True,
+            )
+            res2 = g2.run_turn(
+                user_message="Now show only Dairy.",
+                history=[
+                    LLMMessage(role="user", content="Show sales by category for the last 30 days."),
+                    LLMMessage(role="assistant", content=res1["assistant_response"]),
+                ],
+                organization_id=org_id, store_id=s1_id, user_id=mgr_id, role="Manager",
+                prior_analytics_context=prior_plan,
+            )
+        assert res2["analytics_meta"]["row_count"] == 1
+        assert "50.00" in str(llm_t2.calls[-1]["messages"][-1].content)  # type: ignore[index]
+        assert "5000.00" not in str(llm_t2.calls[-1]["messages"][-1].content)  # type: ignore[index]
+        # Verify prior_analytics_plan was injected into planner call (call index 1)
+        planner_msgs = " ".join(str(m.content) for m in llm_t2.calls[1]["messages"])  # type: ignore[index]
+        assert "prior_analytics_plan" in planner_msgs
+        # Verify history reached synthesis call (call index 2)
+        synth_msgs = " ".join(str(m.content) for m in llm_t2.calls[2]["messages"])  # type: ignore[index]
+        assert "Show sales by category for the last 30 days." in synth_msgs
+
+        # Turn 3: Quarter grain query on PostgreSQL (this_year grouped by quarter)
+        llm_q = MockLLMProvider(
+            structured_responses=[
+                IntentClassification(intent="analysis", in_domain=True),
+                AnalyticsQueryPlan(
+                    dataset="daily_sales",
+                    dimensions=["sale_date"],
+                    date_grain="quarter",
+                    metrics=[AnalyticsMetric(agg="sum", field="total_amount", alias="revenue")],
+                    date_range=AnalyticsDateRange(
+                        date_field="sale_date", relative_period="this_year"
+                    ),
+                ),
+            ],
+            tool_responses=[LLMToolResult(text="Q2 revenue totaled $62.00.")],
+        )
+        with SessionAdmin() as db:
+            gq = CopilotGraph(
+                db=db, llm_provider=llm_q, settings=cfg,
+                analytics_service=ana_svc, dynamic_analytics_enabled=True,
+            )
+            res_q = gq.run_turn(
+                user_message="Show year-to-date sales by quarter.",
+                history=[], organization_id=org_id, store_id=s1_id,
+                user_id=mgr_id, role="Manager",
+            )
+        assert res_q["analytics_meta"]["row_count"] == 1
+        assert "2025-04-01" in str(llm_q.calls[-1]["messages"][-1].content)  # type: ignore[index]
+        assert "62.00" in str(llm_q.calls[-1]["messages"][-1].content)  # type: ignore[index]
+
+        # Turn 4: Invalid scope-override follow-up is rejected safely (never executed)
+        mock_ana = MagicMock()
+        llm_bad_fu = MockLLMProvider(
+            structured_responses=[
+                IntentClassification(intent="information_retrieval", in_domain=True),
+                AnalyticsQueryPlan(
+                    dataset="daily_sales",
+                    dimensions=["category"],
+                    metrics=[AnalyticsMetric(agg="sum", field="total_amount", alias="revenue")],
+                    filters=[AnalyticsFilter(field="store_id", operator="eq", value=str(s2_id))],
+                ),
+            ],
+        )
+        with SessionAdmin() as db:
+            g_bad = CopilotGraph(
+                db=db, llm_provider=llm_bad_fu, settings=cfg,
+                analytics_service=mock_ana, dynamic_analytics_enabled=True,
+            )
+            res_bad = g_bad.run_turn(
+                user_message="Now show only Store 2.",
+                history=[], organization_id=org_id, store_id=s1_id,
+                user_id=mgr_id, role="Manager",
+                prior_analytics_context=prior_plan,
+            )
+        assert res_bad["evidence"]["mode"] == "dynamic_analytics_rejected"
+        mock_ana.execute_compiled_query.assert_not_called()
+
+        # Turn 5: Follow-up on confidential dataset stays privacy-suppressed (<5 rows)
+        llm_priv = MockLLMProvider(
+            structured_responses=[
+                IntentClassification(intent="information_retrieval", in_domain=True),
+                AnalyticsQueryPlan(
+                    dataset="customer_complaints",
+                    dimensions=["category"],
+                    metrics=[AnalyticsMetric(agg="count", field="id", alias="cnt")],
+                    filters=[AnalyticsFilter(field="category", operator="eq", value="Dairy")],
+                ),
+            ],
+        )
+        with SessionAdmin() as db:
+            g_priv = CopilotGraph(
+                db=db, llm_provider=llm_priv, settings=cfg,
+                analytics_service=ana_svc, dynamic_analytics_enabled=True,
+            )
+            res_priv = g_priv.run_turn(
+                user_message="Now show only Dairy.",
+                history=[], organization_id=org_id, store_id=s1_id,
+                user_id=mgr_id, role="Manager",
+                prior_analytics_context={
+                    "dataset": "customer_complaints",
+                    "dimensions": ["category"],
+                    "metrics": [{"agg": "count", "field": "id", "alias": "cnt"}],
+                },
+            )
+        assert res_priv["analytics_meta"]["suppressed"] is True
+        assert "minimum privacy threshold of 5" in res_priv["assistant_response"]
+        # last_analytics_plan preserved safely even on suppressed response
+        assert res_priv["evidence"]["last_analytics_plan"]["dataset"] == "customer_complaints"
+    finally:
+        dispose_analytics_engine()
+        with admin_eng.begin() as conn:
+            for tbl in ("customer_complaints", "sales_records", "skus", "simulated_clocks"):
+                conn.execute(
+                    text(
+                        f"DELETE FROM public.{tbl} WHERE store_id IN "
+                        "(SELECT id FROM public.stores WHERE organization_id IN "
+                        "(SELECT id FROM public.organizations WHERE code = :c))"
+                    ),
+                    {"c": f"mb-{tag}"},
+                )
+        admin_eng.dispose()
+
+
+def test_copilot_graph_composite_analytics_and_partial_failure(
+    test_database_url: str | None,
+    test_runtime_database_url: str | None,
+    test_analytics_database_url: str | None,
+) -> None:
+    """Verify bounded 2-query composite execution, separate tickets/audits, & partial failure."""
+    if not (test_database_url and test_runtime_database_url and test_analytics_database_url):
+        pytest.skip("TEST_* database URLs not configured.")
+
+    from app.models.employee import Employee
+    from app.models.hr import EmployeeShift, ShiftCoverageRequirement
+    from app.models.pos import SalesTarget
+    from app.schemas.analytics_plan import AnalyticsCompositePlan
+
+    admin_eng = create_engine(test_database_url, pool_pre_ping=True)
+    SessionAdmin = sessionmaker(bind=admin_eng, autoflush=False, autocommit=False)
+    tag = uuid.uuid4().hex[:6]
+
+    try:
+        with SessionAdmin() as db:
+            assert db.execute(text("SELECT current_database()")).scalar() == "store_manager_test"
+            org = Organization(code=f"md-{tag}", name="Milestone D Org")
+            db.add(org)
+            db.flush()
+            s1 = Store(organization_id=org.id, code=f"MD{tag[:4]}", name="MD S1", is_active=True)
+            db.add(s1)
+            db.flush()
+            db.add(
+                SimulatedClock(
+                    store_id=s1.id,
+                    timezone="UTC",
+                    current_sim_time=datetime(2025, 6, 15, 12, 0, tzinfo=UTC),
+                )
+            )
+            mgr = User(
+                organization_id=org.id,
+                store_id=s1.id,
+                email=f"md-{tag}@example.com",
+                full_name="MD Manager",
+                password_hash=hash_password("StrongPassword!123"),
+                role="Manager",
+                is_active=True,
+            )
+            sku = SKU(
+                store_id=s1.id,
+                sku_code="MD-1",
+                name="Milk",
+                category="Dairy",
+                unit_price=Decimal("10.00"),
+                reorder_level=5,
+            )
+            emp = Employee(
+                store_id=s1.id,
+                employee_code=f"E{tag[:4]}",
+                full_name="Cashier One",
+                job_role="cashier",
+                is_active=True,
+            )
+            db.add_all([mgr, sku, emp])
+            db.flush()
+            db.add_all(
+                [
+                    SalesRecord(
+                        store_id=s1.id,
+                        sku_id=sku.id,
+                        sale_date=date(2025, 6, 14),
+                        external_ref=f"md-{tag}-1",
+                        quantity=8,
+                        total_amount=Decimal("80.00"),
+                    ),
+                    SalesTarget(
+                        store_id=s1.id,
+                        target_date=date(2025, 6, 14),
+                        target_amount=Decimal("100.00"),
+                    ),
+                    EmployeeShift(
+                        store_id=s1.id,
+                        employee_id=emp.id,
+                        shift_date=date(2025, 6, 14),
+                        start_time=datetime(2025, 6, 14, 9, 0, tzinfo=UTC),
+                        end_time=datetime(2025, 6, 14, 17, 0, tzinfo=UTC),
+                        role_required="cashier",
+                        status="scheduled",
+                    ),
+                    ShiftCoverageRequirement(
+                        store_id=s1.id,
+                        shift_date=date(2025, 6, 14),
+                        window_start=datetime(2025, 6, 14, 9, 0, tzinfo=UTC),
+                        window_end=datetime(2025, 6, 14, 17, 0, tzinfo=UTC),
+                        role_required="cashier",
+                        required_count=3,
+                    ),
+                ]
+            )
+            db.commit()
+            org_id, s1_id, mgr_id = org.id, s1.id, mgr.id
+
+        cfg = Settings(
+            app_env="test",
+            database_url=test_runtime_database_url,
+            migration_database_url=test_database_url,
+            analytics_database_url=test_analytics_database_url,
+            copilot_dynamic_analytics_enabled=True,
+        )
+        dispose_analytics_engine()
+        ana_svc = AnalyticsService(settings=cfg)
+
+        comp_plan = AnalyticsCompositePlan(
+            sub_plans=[
+                AnalyticsQueryPlan(
+                    dataset="sales_vs_targets",
+                    dimensions=["sale_date"],
+                    metrics=[
+                        AnalyticsMetric(agg="sum", field="actual_sales", alias="actual"),
+                        AnalyticsMetric(agg="sum", field="target_amount", alias="target"),
+                    ],
+                ),
+                AnalyticsQueryPlan(
+                    dataset="shift_coverage_gap",
+                    dimensions=["role_required"],
+                    metrics=[AnalyticsMetric(agg="sum", field="gap_count", alias="gap")],
+                ),
+            ],
+            synthesis_note="Report sales vs target alongside staffing gap.",
+        )
+
+        # 1. Both sub-queries succeed with 2 separate audit records
+        llm_ok = MockLLMProvider(
+            structured_responses=[
+                IntentClassification(intent="analysis", in_domain=True),
+                comp_plan,
+            ],
+            tool_responses=[
+                LLMToolResult(text="Sales were $80 vs $100 target; cashier staffing gap was -2.")
+            ],
+        )
+        with SessionAdmin() as db:
+            g = CopilotGraph(
+                db=db, llm_provider=llm_ok, settings=cfg,
+                analytics_service=ana_svc, dynamic_analytics_enabled=True,
+            )
+            res = g.run_turn(
+                user_message="Summarize sales performance and staffing coverage together.",
+                history=[], organization_id=org_id, store_id=s1_id,
+                user_id=mgr_id, role="Manager",
+            )
+        meta = res["analytics_meta"]
+        assert meta["composite"] is True
+        assert meta["outcome"] == "success"
+        assert meta["datasets"] == ["sales_vs_targets", "shift_coverage_gap"]
+        assert meta["partial_failure"] is False
+        assert meta["query_count"] == 2
+        with SessionAdmin() as db:
+            audit_cnt = db.execute(
+                text(
+                    "SELECT COUNT(*) FROM public.audit_logs "
+                    "WHERE event_type = 'copilot.analytics_query' AND organization_id = :oid"
+                ),
+                {"oid": org_id},
+            ).scalar()
+        assert audit_cnt == 2
+
+        # 2. Partial failure: first succeeds, second fails -> returns verified first + failure note
+        partial_ana = MagicMock()
+        partial_ana.execute_compiled_query.side_effect = [
+            (
+                [
+                    {
+                        "sale_date": "2025-06-14",
+                        "actual": Decimal("80.00"),
+                        "target": Decimal("100.00"),
+                    }
+                ],
+                False,
+            ),
+            RuntimeError("temporary db error"),
+        ]
+        llm_partial = MockLLMProvider(
+            structured_responses=[
+                IntentClassification(intent="analysis", in_domain=True),
+                comp_plan,
+            ],
+            tool_responses=[LLMToolResult(text="Sales were $80 vs $100; staffing unavailable.")],
+        )
+        with SessionAdmin() as db:
+            g_part = CopilotGraph(
+                db=db, llm_provider=llm_partial, settings=cfg,
+                analytics_service=partial_ana, dynamic_analytics_enabled=True,
+            )
+            res_part = g_part.run_turn(
+                user_message="Summarize sales performance and staffing coverage together.",
+                history=[], organization_id=org_id, store_id=s1_id,
+                user_id=mgr_id, role="Manager",
+            )
+        assert res_part["analytics_meta"]["outcome"] == "partial_success"
+        assert res_part["analytics_meta"]["partial_failure"] is True
+        assert res_part["analytics_meta"]["failed_datasets"] == ["shift_coverage_gap"]
+        assert "temporary db error" not in res_part["assistant_response"]
+    finally:
+        dispose_analytics_engine()
+        with admin_eng.begin() as conn:
+            for tbl in (
+                "shift_coverage_requirements",
+                "employee_shifts",
+                "employees",
+                "sales_targets",
+                "sales_records",
+                "skus",
+                "simulated_clocks",
+            ):
+                conn.execute(
+                    text(
+                        f"DELETE FROM public.{tbl} WHERE store_id IN "
+                        "(SELECT id FROM public.stores WHERE organization_id IN "
+                        "(SELECT id FROM public.organizations WHERE code = :c))"
+                    ),
+                    {"c": f"md-{tag}"},
+                )
+        admin_eng.dispose()
+

@@ -152,3 +152,111 @@ def test_novel_analytical_questions_route_to_dynamic_analytics(msg: str) -> None
     assert d.target == "dynamic_analytics_node"
     assert d.reason == "eligible_novel_analytics"
 
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "Show sales for the last 90 days",
+        "What is our quarter-to-date revenue?",
+        "Show year-to-date sales by quarter",
+        "Sales performance this week vs last week",
+        "Monthly revenue by year",
+        "Show YTD revenue",
+    ],
+)
+def test_time_intelligence_phrases_route_to_dynamic_analytics(msg: str) -> None:
+    d = decide_copilot_route(
+        intent="information_retrieval",
+        in_domain=True,
+        user_message=msg,
+        read_tools=_ACTIVE_FIVE_MCP,
+        dynamic_analytics_enabled=True,
+    )
+    assert d.target == "dynamic_analytics_node"
+    assert d.reason == "eligible_novel_analytics"
+
+
+@pytest.mark.parametrize(
+    "msg",
+    [
+        "Now show only Dairy.",
+        "What about last month?",
+        "Break that down by category.",
+        "Sort it by revenue.",
+        "Show the top five.",
+        "Compare that with the previous period.",
+    ],
+)
+def test_follow_ups_route_to_analytics_only_with_prior_context(msg: str) -> None:
+    d_with_ctx = decide_copilot_route(
+        intent="information_retrieval",
+        in_domain=True,
+        user_message=msg,
+        read_tools=_ACTIVE_FIVE_MCP,
+        dynamic_analytics_enabled=True,
+        has_prior_analytics_context=True,
+    )
+    assert d_with_ctx.target == "dynamic_analytics_node"
+
+    # Without prior analytics context, short ambiguous follow-ups do not match analytics_follow_up
+    d_without_ctx = decide_copilot_route(
+        intent="information_retrieval",
+        in_domain=True,
+        user_message=msg,
+        read_tools=_ACTIVE_FIVE_MCP,
+        dynamic_analytics_enabled=True,
+        has_prior_analytics_context=False,
+    )
+    assert d_without_ctx.reason != "analytics_follow_up"
+
+
+def test_composite_analytics_question_detection() -> None:
+    from app.services.copilot_routing_eligibility import is_composite_analytics_question
+
+    assert is_composite_analytics_question(
+        "Compare sales performance against targets and inventory availability."
+    )
+    assert is_composite_analytics_question(
+        "Compare purchase-order spending with sales performance."
+    )
+    assert is_composite_analytics_question(
+        "Summarize sales performance and staffing coverage together."
+    )
+    # Single pre-joined sales_inventory function handles sales + inventory alone
+    assert not is_composite_analytics_question(
+        "Show which categories have high sales but low stock."
+    )
+    # Single pre-joined sales_vs_targets view handles sales + targets alone
+    assert not is_composite_analytics_question(
+        "Compare actual sales against daily sales targets this month."
+    )
+    # Single domain stays on single-query path
+    assert not is_composite_analytics_question(
+        "Show total sales revenue by category for the last 30 days."
+    )
+
+
+@pytest.mark.parametrize(
+    ("msg", "expected_target"),
+    [
+        ("How much have we spent on purchase orders this month?", "dynamic_analytics_node"),
+        ("Show total PO spend this quarter", "dynamic_analytics_node"),
+        ("Show pending purchase orders", "retrieve_or_analyze"),
+        ("Show me the staffing coverage gaps this month.", "dynamic_analytics_node"),
+        ("What were last week's staffing coverage gaps?", "dynamic_analytics_node"),
+        ("Show me today's staffing coverage gaps.", "retrieve_or_analyze"),
+        ("Check staffing coverage", "retrieve_or_analyze"),
+    ],
+)
+def test_po_spend_and_monthly_vs_daily_staffing_routing(
+    msg: str, expected_target: str
+) -> None:
+    d = decide_copilot_route(
+        intent="information_retrieval",
+        in_domain=True,
+        user_message=msg,
+        read_tools=_ACTIVE_FIVE_MCP,
+        dynamic_analytics_enabled=True,
+    )
+    assert d.target == expected_target
+

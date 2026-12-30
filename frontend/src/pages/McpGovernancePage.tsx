@@ -17,6 +17,7 @@ export function McpGovernancePage() {
   const [authType, setAuthType] = useState<"none" | "bearer">("none");
   const [secretValue, setSecretValue] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [approvalReasons, setApprovalReasons] = useState<Record<string, string>>({});
 
   const serversQuery = useQuery({
     queryKey: ["mcp-servers"],
@@ -92,27 +93,57 @@ export function McpGovernancePage() {
     mutationFn: async ({
       toolId,
       action,
+      targetClassification,
+      effectiveClassification,
+      classificationReason,
     }: {
       toolId: string;
-      action: "approve" | "reject" | "activate" | "deactivate";
+      action: "approve" | "reject" | "activate" | "deactivate" | "classify";
+      targetClassification?: "read_only" | "write";
+      effectiveClassification?: "read_only" | "write";
+      classificationReason?: string;
     }) => {
       if (action === "approve") {
         return mcpApi.approveTool(toolId, {
           action_policy: { allowed_roles: ["Administrator", "Manager"], require_confirmation: true },
+          ...(effectiveClassification === "read_only"
+            ? {
+                effective_classification: "read_only",
+                classification_reason: classificationReason?.trim(),
+              }
+            : {}),
         });
       }
       if (action === "reject") return mcpApi.rejectTool(toolId, "Rejected by Administrator");
       if (action === "activate") return mcpApi.activateTool(toolId);
+      if (action === "classify" && targetClassification) {
+        return mcpApi.overrideClassification(
+          toolId,
+          targetClassification,
+          `Marked ${targetClassification} by Administrator`,
+        );
+      }
       return mcpApi.deactivateTool(toolId);
     },
     onSuccess: (_data, variables) => {
       setError(null);
+      if (variables.action === "approve") {
+        setApprovalReasons((prev) => {
+          const next = { ...prev };
+          delete next[variables.toolId];
+          return next;
+        });
+      }
       queryClient.invalidateQueries({ queryKey: ["mcp-tools"] });
       const labels = {
         approve: "Tool approved.",
         reject: "Tool rejected.",
         activate: "Tool activated and available to Copilot.",
         deactivate: "Tool deactivated.",
+        classify:
+          variables.targetClassification === "read_only"
+            ? "Tool marked read-only. Re-approve and activate to use in Copilot."
+            : "Tool marked write. Re-approve and activate to use in Copilot.",
       };
       toast.success(labels[variables.action]);
     },
@@ -309,7 +340,16 @@ export function McpGovernancePage() {
 
       {/* Discovered Tools */}
       <div className="space-y-3">
-        <h2 className="section-title">Discovered Tools</h2>
+        <div>
+          <h2 className="section-title">Discovered Tools</h2>
+          <p className="mt-1 text-xs text-slate-600">
+            Newly discovered tools default to <strong>write</strong> (fail-closed) because external
+            hints are untrusted. Only <strong>approved</strong>, <strong>active</strong>,{" "}
+            <strong>read_only</strong> tools are called automatically by AI Copilot for questions.
+            Changing a tool&apos;s classification resets approval so it must be re-approved and
+            activated.
+          </p>
+        </div>
         {toolsQuery.data?.length ? (
           toolsQuery.data.map((tool) => (
             <div
@@ -326,10 +366,59 @@ export function McpGovernancePage() {
                 {tool.description && (
                   <p className="mt-1 text-xs text-slate-600">{tool.description}</p>
                 )}
+                {tool.discovered_classification !== tool.effective_classification && (
+                  <p className="mt-1 text-[11px] text-amber-800">
+                    Server hint: <strong>{tool.discovered_classification}</strong> (untrusted —
+                    effective classification is <strong>{tool.effective_classification}</strong>).
+                  </p>
+                )}
               </div>
               <div className="flex gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  loading={
+                    toolActionMutation.isPending &&
+                    toolActionMutation.variables?.toolId === tool.id &&
+                    toolActionMutation.variables?.action === "classify"
+                  }
+                  loadingText="Updating..."
+                  disabled={
+                    toolActionMutation.isPending &&
+                    toolActionMutation.variables?.toolId === tool.id
+                  }
+                  onClick={() => {
+                    if (toolActionMutation.isPending) return;
+                    const nextClass =
+                      tool.effective_classification === "write" ? "read_only" : "write";
+                    toolActionMutation.mutate({
+                      toolId: tool.id,
+                      action: "classify",
+                      targetClassification: nextClass,
+                    });
+                  }}
+                >
+                  {tool.effective_classification === "write" ? "Mark Read-Only" : "Mark Write"}
+                </Button>
                 {tool.approval_status === "pending_approval" && (
                   <>
+                    {tool.effective_classification === "read_only" && (
+                      <input
+                        id={`approval-reason-${tool.id}`}
+                        name={`approval_reason_${tool.name}`}
+                        type="text"
+                        aria-label={`Classification reason for ${tool.name}`}
+                        placeholder="Reason confirming read-only"
+                        value={approvalReasons[tool.id] ?? ""}
+                        onChange={(e) =>
+                          setApprovalReasons((prev) => ({
+                            ...prev,
+                            [tool.id]: e.target.value,
+                          }))
+                        }
+                        className="w-56 rounded-lg border border-slate-300 px-2.5 py-1 text-xs"
+                      />
+                    )}
                     <Button
                       variant="success"
                       size="sm"
@@ -345,6 +434,22 @@ export function McpGovernancePage() {
                       }
                       onClick={() => {
                         if (toolActionMutation.isPending) return;
+                        if (tool.effective_classification === "read_only") {
+                          const reason = (approvalReasons[tool.id] ?? "").trim();
+                          if (!reason) {
+                            const msg = `Enter a classification reason before approving ${tool.name} as read_only.`;
+                            setError(msg);
+                            toast.error(msg);
+                            return;
+                          }
+                          toolActionMutation.mutate({
+                            toolId: tool.id,
+                            action: "approve",
+                            effectiveClassification: "read_only",
+                            classificationReason: reason,
+                          });
+                          return;
+                        }
                         toolActionMutation.mutate({ toolId: tool.id, action: "approve" });
                       }}
                     >

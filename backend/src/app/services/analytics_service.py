@@ -39,6 +39,11 @@ ALLOWED_ANALYTICS_VIEWS: frozenset[str] = frozenset(
         "v_customer_complaints",
         "v_service_tickets",
         "v_shift_coverage_requirements",
+        # Milestone C curated views
+        "v_suppliers",
+        "v_purchase_orders_enriched",
+        "v_sales_vs_targets",
+        "v_shift_coverage_gap",
     }
 )
 

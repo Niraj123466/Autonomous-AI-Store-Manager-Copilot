@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
-from app.core.deps import AuthenticatedContext, get_current_context, get_db
+from app.core.deps import AuthenticatedContext, get_current_context, get_db, require_admin
 from app.schemas.capability import PlannerCapabilityItem
 from app.schemas.workflow import (
     WorkflowCancelRequest,
@@ -26,7 +26,11 @@ from app.services.workflow_service import WorkflowForbiddenError, WorkflowServic
 from app.services.workflow_trigger_service import WorkflowTriggerService
 from app.services.workflow_validator import WorkflowValidationResult
 
-router = APIRouter(prefix="/workflows", tags=["workflows"])
+router = APIRouter(
+    prefix="/workflows",
+    tags=["workflows"],
+    dependencies=[Depends(require_admin)],
+)
 
 
 @router.get("/capabilities", response_model=list[PlannerCapabilityItem])
@@ -47,6 +51,7 @@ def list_workflow_capabilities(
         actor_role=ctx.role,
         department=department,
         capability_source=capability_source,
+        executable_only=True,
     )
 
 

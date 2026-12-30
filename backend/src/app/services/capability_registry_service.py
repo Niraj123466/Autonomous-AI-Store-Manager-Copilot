@@ -32,6 +32,28 @@ from app.services import audit_service
 DEFAULT_CIRCUIT_FAILURE_THRESHOLD = 5
 DEFAULT_CIRCUIT_OPEN_SECONDS = 60
 
+IMPLEMENTED_INTERNAL_CAPABILITY_KEYS: frozenset[str] = frozenset(
+    {
+        "internal.wms.list_inventory",
+        "internal.wms.replenish_shelf",
+        "internal.task_desk.create_ticket",
+        "internal.pos.get_daily_summary",
+        "internal.erp.create_purchase_order",
+    }
+)
+
+
+def is_capability_executable(capability_source: str, capability_key: str) -> bool:
+    """Return True iff the capability has a supported workflow execution handler.
+
+    - internal: only the 5 implemented internal handler keys.
+    - mcp: dispatched dynamically through _execute_mcp with full governance/SSRF checks.
+    - analytics, platform, and unknown sources: excluded from ordinary workflow steps.
+    """
+    if capability_source == "internal":
+        return capability_key in IMPLEMENTED_INTERNAL_CAPABILITY_KEYS
+    return capability_source == "mcp"
+
 _ALLOWED_LIFECYCLE_TRANSITIONS: dict[str, set[str]] = {
     "registered": {"validated"},
     "validated": {"authorized"},
@@ -1182,6 +1204,7 @@ class CapabilityRegistryService:
         department: str | None = None,
         capability_source: str | None = None,
         rw_classification: str | None = None,
+        executable_only: bool = False,
     ) -> list[PlannerCapabilityItem]:
         """Return only enabled, published, healthy/degraded, RBAC- and scope-permitted items."""
         definitions = self.repo.list_definitions(
@@ -1194,6 +1217,10 @@ class CapabilityRegistryService:
         )
         items: list[PlannerCapabilityItem] = []
         for definition in definitions:
+            if executable_only and not is_capability_executable(
+                definition.capability_source, definition.capability_key
+            ):
+                continue
             if definition.active_version_id is None:
                 continue
             version = self.repo.get_version_by_id(definition.active_version_id)

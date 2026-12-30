@@ -39,6 +39,15 @@ def _seed_c6_world(db: Session) -> dict[str, Any]:
     now_utc = datetime.now(UTC)
     db.add(SimulatedClock(store_id=s1.id, current_sim_time=now_utc))
 
+    admin = User(
+        organization_id=org.id,
+        store_id=s1.id,
+        email=f"admin-c6-{uuid.uuid4().hex[:6]}@example.com",
+        password_hash=hash_password("Pass123!"),
+        full_name="C6 Admin",
+        role="Administrator",
+        is_active=True,
+    )
     mgr = User(
         organization_id=org.id,
         store_id=s1.id,
@@ -48,11 +57,12 @@ def _seed_c6_world(db: Session) -> dict[str, Any]:
         role="Manager",
         is_active=True,
     )
-    db.add(mgr)
+    db.add_all([admin, mgr])
     db.flush()
 
+    sess_admin = UserSession(user_id=admin.id, expires_at=now_utc + timedelta(hours=2))
     sess = UserSession(user_id=mgr.id, expires_at=now_utc + timedelta(hours=2))
-    db.add(sess)
+    db.add_all([sess_admin, sess])
     db.flush()
 
     wh_back = Warehouse(
@@ -112,6 +122,13 @@ def _seed_c6_world(db: Session) -> dict[str, Any]:
     db.add(act)
     db.flush()
 
+    admin_token = create_access_token(
+        user_id=admin.id,
+        session_id=sess_admin.id,
+        organization_id=org.id,
+        store_id=s1.id,
+        role="Administrator",
+    )
     token = create_access_token(
         user_id=mgr.id,
         session_id=sess.id,
@@ -125,12 +142,15 @@ def _seed_c6_world(db: Session) -> dict[str, Any]:
         "org": org,
         "s1": s1,
         "s2": s2,
+        "admin": admin,
         "mgr": mgr,
+        "sess_admin": sess_admin,
         "sess": sess,
         "sku": sku,
         "supplier": supplier,
         "wh_shelf": wh_shelf,
         "act": act,
+        "hdr_admin": {"Authorization": f"Bearer {admin_token}"},
         "hdr": {"Authorization": f"Bearer {token}"},
     }
 
@@ -172,17 +192,27 @@ def test_c6_reference_workflows_e2e_and_safe_failure(
     ]
     r1 = client.post(
         "/api/v1/workflows",
-        json={"workflow_key": "wf_ref1_low_stock", "steps_spec_json": wf1_steps},
-        headers=env["hdr"],
+        json={
+            "workflow_key": "wf_ref1_low_stock",
+            "store_id": str(env["s1"].id),
+            "steps_spec_json": wf1_steps,
+        },
+        headers=env["hdr_admin"],
     )
     assert r1.status_code == 201
     wf1_id = r1.json()["id"]
-    assert client.post(f"/api/v1/workflows/{wf1_id}/publish", headers=env["hdr"]).status_code == 200
+    assert (
+        client.post(f"/api/v1/workflows/{wf1_id}/publish", headers=env["hdr_admin"]).status_code
+        == 200
+    )
 
     run1 = client.post(
         f"/api/v1/workflows/{wf1_id}/run",
-        json={"input_context_json": {"sku_id": str(env["sku"].id)}},
-        headers=env["hdr"],
+        json={
+            "store_id": str(env["s1"].id),
+            "input_context_json": {"sku_id": str(env["sku"].id)},
+        },
+        headers=env["hdr_admin"],
     )
     assert run1.status_code == 201
     exe1_id = uuid.UUID(run1.json()["execution"]["id"])
@@ -213,14 +243,21 @@ def test_c6_reference_workflows_e2e_and_safe_failure(
     ]
     r2 = client.post(
         "/api/v1/workflows",
-        json={"workflow_key": "wf_ref2_expiry", "steps_spec_json": wf2_steps},
-        headers=env["hdr"],
+        json={
+            "workflow_key": "wf_ref2_expiry",
+            "store_id": str(env["s1"].id),
+            "steps_spec_json": wf2_steps,
+        },
+        headers=env["hdr_admin"],
     )
     assert r2.status_code == 201
     wf2_id = r2.json()["id"]
-    v2 = client.post(f"/api/v1/workflows/{wf2_id}/validate", headers=env["hdr"])
+    v2 = client.post(f"/api/v1/workflows/{wf2_id}/validate", headers=env["hdr_admin"])
     assert v2.status_code == 200 and v2.json()["is_valid"] is False
-    assert client.post(f"/api/v1/workflows/{wf2_id}/publish", headers=env["hdr"]).status_code == 422
+    assert (
+        client.post(f"/api/v1/workflows/{wf2_id}/publish", headers=env["hdr_admin"]).status_code
+        == 422
+    )
 
     # --- Reference Workflow 3: Human Approval + Duplicate Approval Idempotency ---
     wf3_steps = [
@@ -238,21 +275,29 @@ def test_c6_reference_workflows_e2e_and_safe_failure(
     ]
     r3 = client.post(
         "/api/v1/workflows",
-        json={"workflow_key": "wf_ref3_approval", "steps_spec_json": wf3_steps},
-        headers=env["hdr"],
+        json={
+            "workflow_key": "wf_ref3_approval",
+            "store_id": str(env["s1"].id),
+            "steps_spec_json": wf3_steps,
+        },
+        headers=env["hdr_admin"],
     )
     assert r3.status_code == 201
     wf3_id = r3.json()["id"]
-    assert client.post(f"/api/v1/workflows/{wf3_id}/publish", headers=env["hdr"]).status_code == 200
+    assert (
+        client.post(f"/api/v1/workflows/{wf3_id}/publish", headers=env["hdr_admin"]).status_code
+        == 200
+    )
     run3 = client.post(
         f"/api/v1/workflows/{wf3_id}/run",
         json={
+            "store_id": str(env["s1"].id),
             "input_context_json": {
                 "sku_id": str(env["sku"].id),
                 "supplier_id": str(env["supplier"].id),
-            }
+            },
         },
-        headers=env["hdr"],
+        headers=env["hdr_admin"],
     )
     assert run3.status_code == 201
     exe3_id = uuid.UUID(run3.json()["execution"]["id"])
@@ -308,16 +353,26 @@ def test_c6_reference_workflows_e2e_and_safe_failure(
     ]
     r4 = client.post(
         "/api/v1/workflows",
-        json={"workflow_key": "wf_ref4_branch", "steps_spec_json": wf4_steps},
-        headers=env["hdr"],
+        json={
+            "workflow_key": "wf_ref4_branch",
+            "store_id": str(env["s1"].id),
+            "steps_spec_json": wf4_steps,
+        },
+        headers=env["hdr_admin"],
     )
     assert r4.status_code == 201
     wf4_id = r4.json()["id"]
-    assert client.post(f"/api/v1/workflows/{wf4_id}/publish", headers=env["hdr"]).status_code == 200
+    assert (
+        client.post(f"/api/v1/workflows/{wf4_id}/publish", headers=env["hdr_admin"]).status_code
+        == 200
+    )
     run4 = client.post(
         f"/api/v1/workflows/{wf4_id}/run",
-        json={"input_context_json": {"sku_id": str(env["sku"].id), "prefer_transfer": False}},
-        headers=env["hdr"],
+        json={
+            "store_id": str(env["s1"].id),
+            "input_context_json": {"sku_id": str(env["sku"].id), "prefer_transfer": False},
+        },
+        headers=env["hdr_admin"],
     )
     assert run4.status_code == 201
     exe4_id = uuid.UUID(run4.json()["execution"]["id"])

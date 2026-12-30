@@ -10,7 +10,7 @@ from google.genai import errors as genai_errors
 from google.genai import types
 from pydantic import BaseModel, ValidationError
 
-from app.adapters.exceptions import LLMProviderError
+from app.adapters.exceptions import LLMProviderError, LLMStructuredValidationError
 from app.adapters.llm.base import (
     LLMMessage,
     LLMProvider,
@@ -28,6 +28,25 @@ TModel = TypeVar("TModel", bound=BaseModel)
 
 _TRANSIENT_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 _MAX_RATE_LIMIT_DELAY_SECONDS = 10.0
+_GEMINI_COMPLEX_SCHEMA_KEYS = frozenset(
+    {"maxLength", "minLength", "maxItems", "minItems", "minimum", "maximum", "pattern"}
+)
+
+
+def _simplify_schema_for_gemini(node: Any) -> Any:
+    """Strip regex/length/bounds keywords that blow up Gemini's serving state limit.
+
+    All constraints remain strictly enforced locally by Pydantic `model_validate_json()`.
+    """
+    if isinstance(node, dict):
+        return {
+            k: _simplify_schema_for_gemini(v)
+            for k, v in node.items()
+            if k not in _GEMINI_COMPLEX_SCHEMA_KEYS
+        }
+    if isinstance(node, list):
+        return [_simplify_schema_for_gemini(item) for item in node]
+    return node
 _RETRY_DELAY_RE = re.compile(r"(\d+(?:\.\d+)?)\s*s\b", re.IGNORECASE)
 
 
@@ -205,7 +224,7 @@ class GeminiLLMProvider(LLMProvider):
         config = types.GenerateContentConfig(
             system_instruction=system_instruction,
             response_mime_type="application/json",
-            response_json_schema=response_schema.model_json_schema(),
+            response_json_schema=_simplify_schema_for_gemini(response_schema.model_json_schema()),
             temperature=0.1,
         )
         start = time.perf_counter()
@@ -226,10 +245,17 @@ class GeminiLLMProvider(LLMProvider):
                 try:
                     parsed = response_schema.model_validate_json(raw_text)
                 except ValidationError as exc:
-                    raise LLMProviderError(
-                        "Gemini returned malformed structured output.",
-                        code="COPILOT_LLM_UNAVAILABLE",
-                        status_code=502,
+                    err_parts = [
+                        (
+                            f"{'.'.join(str(p) for p in err.get('loc', ()))}: "
+                            f"{err.get('msg', 'invalid')}"
+                        )
+                        for err in exc.errors(include_input=False)[:5]
+                    ]
+                    summary = "; ".join(err_parts)[:400] or "Schema validation failed."
+                    raise LLMStructuredValidationError(
+                        "Gemini returned structured output that failed schema validation.",
+                        validation_summary=summary,
                     ) from exc
 
                 usage = self._extract_usage(response)

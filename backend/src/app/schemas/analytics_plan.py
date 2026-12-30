@@ -16,21 +16,30 @@ FilterOperator = Literal[
     "in",
     "between",
     "ilike_prefix",
+    "ilike_contains",
     "is_null",
     "is_not_null",
 ]
+HavingOperator = Literal["eq", "neq", "gt", "gte", "lt", "lte"]
 AggFunction = Literal["sum", "avg", "count", "count_distinct", "min", "max"]
-DateGrain = Literal["day", "week", "month"]
+DateGrain = Literal["day", "week", "month", "quarter", "year"]
 SortDirection = Literal["asc", "desc"]
 RelativePeriod = Literal[
     "today",
     "yesterday",
+    "this_week",
+    "last_week",
     "last_7_days",
     "last_14_days",
     "last_30_days",
+    "last_60_days",
+    "last_90_days",
     "this_month",
     "last_month",
     "this_quarter",
+    "last_quarter",
+    "this_year",
+    "last_year",
 ]
 
 ScalarFilterValue = str | int | float | bool
@@ -55,6 +64,25 @@ class AnalyticsMetric(BaseModel):
     agg: AggFunction
     field: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
     alias: str = Field(pattern=r"^[a-z][a-z0-9_]{0,48}$")
+
+
+class AnalyticsCalculatedMetric(BaseModel):
+    """Allowlisted server-defined calculated metric referenced by catalog key."""
+
+    model_config = _STRICT_CFG
+
+    key: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
+    alias: str = Field(pattern=r"^[a-z][a-z0-9_]{0,48}$")
+
+
+class AnalyticsHavingFilter(BaseModel):
+    """Post-aggregation threshold predicate targeting a declared metric alias."""
+
+    model_config = _STRICT_CFG
+
+    metric: str = Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
+    operator: HavingOperator
+    value: int | float
 
 
 class AnalyticsOrderBy(BaseModel):
@@ -100,7 +128,9 @@ class AnalyticsQueryPlan(BaseModel):
     dimensions: list[str] = Field(default_factory=list, max_length=5)
     date_grain: DateGrain | None = None
     metrics: list[AnalyticsMetric] = Field(default_factory=list, max_length=6)
+    calculated_metrics: list[AnalyticsCalculatedMetric] = Field(default_factory=list, max_length=4)
     filters: list[AnalyticsFilter] = Field(default_factory=list, max_length=10)
+    having: list[AnalyticsHavingFilter] = Field(default_factory=list, max_length=5)
     date_range: AnalyticsDateRange | None = None
     comparison: AnalyticsComparison | None = None
     order_by: list[AnalyticsOrderBy] = Field(default_factory=list, max_length=3)
@@ -118,7 +148,9 @@ class AnalyticsQueryPlan(BaseModel):
                 self.dataset is not None
                 or self.dimensions
                 or self.metrics
+                or self.calculated_metrics
                 or self.filters
+                or self.having
                 or self.date_range is not None
                 or self.comparison is not None
                 or self.order_by
@@ -131,7 +163,42 @@ class AnalyticsQueryPlan(BaseModel):
 
         if self.dataset is None:
             raise ValueError("dataset is required when needs_clarification is False.")
-        if not self.dimensions and not self.metrics:
+        if not self.dimensions and not self.metrics and not self.calculated_metrics:
             raise ValueError("At least one dimension or metric is required.")
+        return self
+
+
+MAX_COMPOSITE_SUB_PLANS = 2
+
+
+class AnalyticsCompositePlan(BaseModel):
+    """Bounded multi-query plan (at most 2 individually validated sub-plans)."""
+
+    model_config = _STRICT_CFG
+
+    needs_clarification: bool = False
+    clarification_question: str | None = Field(default=None, max_length=400)
+    sub_plans: list[AnalyticsQueryPlan] = Field(
+        default_factory=list, max_length=MAX_COMPOSITE_SUB_PLANS
+    )
+    synthesis_note: str = Field(default="", max_length=300)
+
+    @model_validator(mode="after")
+    def _validate_composite_contract(self) -> "AnalyticsCompositePlan":
+        if self.needs_clarification:
+            if not self.clarification_question or not self.clarification_question.strip():
+                raise ValueError(
+                    "clarification_question must be non-blank when needs_clarification is True."
+                )
+            if self.sub_plans:
+                raise ValueError("Clarification composite plans must not contain sub_plans.")
+            return self
+        if not self.sub_plans:
+            raise ValueError("At least one sub_plan is required when needs_clarification is False.")
+        if any(sp.needs_clarification for sp in self.sub_plans):
+            raise ValueError(
+                "Nested clarification plans are not allowed inside composite sub_plans; "
+                "set needs_clarification=true on the outer composite plan."
+            )
         return self
 

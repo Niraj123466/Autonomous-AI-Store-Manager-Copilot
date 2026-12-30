@@ -39,7 +39,7 @@ export async function createWorkflowDraft(payload: {
 }): Promise<WorkflowDefinitionRead> {
   return apiRequest<WorkflowDefinitionRead>("/api/v1/workflows", {
     method: "POST",
-    body: JSON.stringify(payload),
+    body: payload,
   });
 }
 
@@ -74,7 +74,7 @@ export async function generateNlDraft(payload: {
 }): Promise<NLDraftResponse> {
   return apiRequest<NLDraftResponse>("/api/v1/activities/nl-draft", {
     method: "POST",
-    body: JSON.stringify(payload),
+    body: payload,
   });
 }
 
@@ -101,7 +101,7 @@ export async function createWorkflowTrigger(payload: {
 }): Promise<WorkflowTriggerRead> {
   return apiRequest<WorkflowTriggerRead>("/api/v1/workflows/triggers", {
     method: "POST",
-    body: JSON.stringify(payload),
+    body: payload,
   });
 }
 
@@ -115,7 +115,7 @@ export async function updateWorkflowTrigger(
 ): Promise<WorkflowTriggerRead> {
   return apiRequest<WorkflowTriggerRead>(`/api/v1/workflows/triggers/${triggerId}`, {
     method: "PATCH",
-    body: JSON.stringify(payload),
+    body: payload,
   });
 }
 

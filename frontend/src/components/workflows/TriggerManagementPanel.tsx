@@ -7,6 +7,8 @@ import {
   listWorkflowExecutions,
   listWorkflowTriggers,
 } from "../../api/workflows";
+import { Button } from "../common/Button";
+import { useToast } from "../../context/ToastContext";
 import {
   SUPPORTED_BUSINESS_EVENTS,
   type ClockMode,
@@ -24,8 +26,10 @@ interface Props {
 export function TriggerManagementPanel({ storeId, workflows }: Props) {
   const [triggers, setTriggers] = useState<WorkflowTriggerRead[]>([]);
   const [executions, setExecutions] = useState<WorkflowExecutionRead[]>([]);
+  const toast = useToast();
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [creatingTrigger, setCreatingTrigger] = useState(false);
+  const [togglingTriggerId, setTogglingTriggerId] = useState<string | null>(null);
 
   const publishedWorkflows = useMemo(
     () => workflows.filter((w) => w.status === "published"),
@@ -78,7 +82,8 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
         return;
       }
     }
-    setBusy(true);
+    if (creatingTrigger) return;
+    setCreatingTrigger(true);
     setErrorMsg(null);
     try {
       const created = await createWorkflowTrigger({
@@ -94,25 +99,32 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
         cooldown_seconds: cooldownSeconds,
       });
       setTriggers((prev) => [created, ...prev]);
+      toast.success("Trigger created successfully.");
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to create trigger.");
+      const msg = err instanceof Error ? err.message : "Failed to create trigger.";
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
-      setBusy(false);
+      setCreatingTrigger(false);
     }
   }
 
   async function handleToggle(trig: WorkflowTriggerRead) {
-    setBusy(true);
+    if (togglingTriggerId === trig.id) return;
+    setTogglingTriggerId(trig.id);
     setErrorMsg(null);
     try {
       const updated = trig.is_enabled
         ? await disableWorkflowTrigger(trig.id)
         : await enableWorkflowTrigger(trig.id);
       setTriggers((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+      toast.success(`Trigger ${updated.is_enabled ? "enabled" : "disabled"}.`);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to toggle trigger.");
+      const msg = err instanceof Error ? err.message : "Failed to toggle trigger.";
+      setErrorMsg(msg);
+      toast.error(msg);
     } finally {
-      setBusy(false);
+      setTogglingTriggerId(null);
     }
   }
 
@@ -141,6 +153,7 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
           </label>
           <select
             id="trigger-workflow-select"
+            name="workflow_definition_id"
             aria-label="Trigger workflow version"
             className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
             value={selectedWfId}
@@ -164,6 +177,7 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
           </label>
           <input
             id="trigger-activity-def-id"
+            name="activity_definition_id"
             type="text"
             list="activity-definition-options"
             aria-label="Activity Definition ID"
@@ -194,6 +208,7 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
           </label>
           <select
             id="trigger-type-select"
+            name="trigger_type"
             aria-label="Trigger Type"
             className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
             value={triggerType}
@@ -214,6 +229,7 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
           </label>
           <input
             id="trigger-cooldown-input"
+            name="cooldown_seconds"
             type="number"
             min={0}
             aria-label="Cooldown seconds"
@@ -226,8 +242,15 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
         {triggerType === "schedule" && (
           <>
             <div className="md:col-span-2">
-              <label className="mb-1 block font-medium text-slate-700">Cron Expression</label>
+              <label
+                htmlFor="trigger-schedule-cron"
+                className="mb-1 block font-medium text-slate-700"
+              >
+                Cron Expression
+              </label>
               <input
+                id="trigger-schedule-cron"
+                name="schedule_cron"
                 type="text"
                 aria-label="Cron Expression"
                 className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
@@ -236,8 +259,15 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
               />
             </div>
             <div>
-              <label className="mb-1 block font-medium text-slate-700">Clock Mode</label>
+              <label
+                htmlFor="trigger-clock-mode"
+                className="mb-1 block font-medium text-slate-700"
+              >
+                Clock Mode
+              </label>
               <select
+                id="trigger-clock-mode"
+                name="schedule_clock_mode"
                 aria-label="Clock Mode"
                 className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
                 value={clockMode}
@@ -253,8 +283,15 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
         {triggerType === "business_event" && (
           <>
             <div className="md:col-span-2">
-              <label className="mb-1 block font-medium text-slate-700">Event Type</label>
+              <label
+                htmlFor="trigger-event-type"
+                className="mb-1 block font-medium text-slate-700"
+              >
+                Event Type
+              </label>
               <select
+                id="trigger-event-type"
+                name="event_type"
                 aria-label="Event Type"
                 className="w-full rounded border border-slate-300 bg-white px-2 py-1.5"
                 value={eventType}
@@ -268,10 +305,15 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
               </select>
             </div>
             <div className="md:col-span-2">
-              <label className="mb-1 block font-medium text-slate-700">
+              <label
+                htmlFor="trigger-event-filter"
+                className="mb-1 block font-medium text-slate-700"
+              >
                 Event Filter (optional JSON)
               </label>
               <input
+                id="trigger-event-filter"
+                name="event_filter_json"
                 type="text"
                 aria-label="Event Filter JSON"
                 className="w-full rounded border border-slate-300 bg-white px-2 py-1.5 font-mono"
@@ -283,15 +325,17 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
         )}
 
         <div className="flex items-end md:col-span-2">
-          <button
-            type="button"
-            disabled={busy || publishedWorkflows.length === 0}
+          <Button
+            variant="primary"
+            size="sm"
+            loading={creatingTrigger}
+            loadingText="Creating..."
+            disabled={publishedWorkflows.length === 0}
+            icon={<Zap className="h-3.5 w-3.5" aria-hidden="true" />}
             onClick={() => void handleCreateTrigger()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
           >
-            <Zap className="h-3.5 w-3.5" />
-            <span>Create Trigger</span>
-          </button>
+            Create Trigger
+          </Button>
         </div>
       </div>
 
@@ -323,19 +367,17 @@ export function TriggerManagementPanel({ storeId, workflows }: Props) {
                       {t.next_fire_at ? ` · Next: ${new Date(t.next_fire_at).toLocaleString()}` : ""}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={busy}
+                  <Button
+                    variant={t.is_enabled ? "secondary" : "primary"}
+                    size="sm"
+                    aria-pressed={t.is_enabled}
+                    loading={togglingTriggerId === t.id}
+                    loadingText="Updating..."
+                    icon={<Power className="h-3 w-3" aria-hidden="true" />}
                     onClick={() => void handleToggle(t)}
-                    className={`inline-flex items-center gap-1 rounded px-2 py-1 text-[11px] font-medium ${
-                      t.is_enabled
-                        ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-                    }`}
                   >
-                    <Power className="h-3 w-3" />
-                    <span>{t.is_enabled ? "Enabled" : "Disabled"}</span>
-                  </button>
+                    {t.is_enabled ? "Enabled" : "Disabled"}
+                  </Button>
                 </div>
               ))}
             </div>

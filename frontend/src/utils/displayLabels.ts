@@ -48,7 +48,7 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "AUT-30": "Overdue Task Follow-up",
   "MON-01": "Sales Check",
   "MON-05": "Stock Level Check",
-  "MON-07": "Expiry & Waste Check",
+  "MON-07": "Delivery & Supply Check",
   "MON-09": "Staff Coverage Check",
   "MON-10": "Priority Review",
 };

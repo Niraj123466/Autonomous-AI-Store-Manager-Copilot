@@ -66,6 +66,7 @@ describe("Authentication and Role-Based Routing", () => {
     expect(selector).toBeInTheDocument();
     expect(screen.getByText("Connected Systems (MCP)")).toBeInTheDocument();
     expect(screen.getByText("User Management")).toBeInTheDocument();
+    expect(screen.getByText("Activity Builder")).toBeInTheDocument();
   });
 
   it("opens and closes mobile navigation drawer while keeping Sign out accessible (UI-003, UI-004)", async () => {

@@ -361,6 +361,13 @@ class CopilotService:
             store_id=conv.store_id,
             prior_msgs=prior_msgs,
         )
+        prior_analytics_context: dict[str, Any] | None = None
+        for m in reversed(prior_msgs):
+            if m.role == "assistant" and isinstance(m.evidence_json, dict):
+                candidate = m.evidence_json.get("last_analytics_plan")
+                if isinstance(candidate, dict) and candidate.get("dataset"):
+                    prior_analytics_context = candidate
+                    break
         history = [
             LLMMessage(
                 role="assistant" if m.role == "assistant" else "user",
@@ -392,6 +399,7 @@ class CopilotService:
             language=conv.language,
             memory_context=memory_context,
             action_status_context=action_status_context,
+            prior_analytics_context=prior_analytics_context,
         )
 
         try:

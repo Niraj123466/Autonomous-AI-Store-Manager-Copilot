@@ -41,6 +41,15 @@ def _seed_store_and_manager(db: Session) -> dict[str, Any]:
     db.add_all([s1, s2])
     db.flush()
 
+    admin = User(
+        organization_id=org.id,
+        store_id=s1.id,
+        email=f"admin-{uuid.uuid4().hex[:6]}@example.com",
+        password_hash=hash_password("Pass123!"),
+        full_name="Admin",
+        role="Administrator",
+        is_active=True,
+    )
     mgr = User(
         organization_id=org.id,
         store_id=s1.id,
@@ -50,11 +59,19 @@ def _seed_store_and_manager(db: Session) -> dict[str, Any]:
         role="Manager",
         is_active=True,
     )
-    db.add(mgr)
+    db.add_all([admin, mgr])
     db.flush()
+    sess_admin = UserSession(user_id=admin.id, expires_at=datetime.now(UTC) + timedelta(hours=2))
     sess = UserSession(user_id=mgr.id, expires_at=datetime.now(UTC) + timedelta(hours=2))
-    db.add(sess)
+    db.add_all([sess_admin, sess])
     db.flush()
+    admin_token = create_access_token(
+        user_id=admin.id,
+        session_id=sess_admin.id,
+        organization_id=org.id,
+        store_id=s1.id,
+        role="Administrator",
+    )
     token = create_access_token(
         user_id=mgr.id,
         session_id=sess.id,
@@ -67,8 +84,11 @@ def _seed_store_and_manager(db: Session) -> dict[str, Any]:
         "org": org,
         "s1": s1,
         "s2": s2,
+        "admin": admin,
         "mgr": mgr,
+        "sess_admin": sess_admin,
         "sess": sess,
+        "hdr_admin": {"Authorization": f"Bearer {admin_token}"},
         "hdr": {"Authorization": f"Bearer {token}"},
     }
 
@@ -103,8 +123,22 @@ def test_nl_builder_generation_safety_and_error_cases(
     env = _seed_store_and_manager(db_session)
     ctx = AuthenticatedContext(user=env["mgr"], session=env["sess"])
 
-    # 1. Capability discovery endpoint returns enabled capabilities
-    r_caps = client.get("/api/v1/workflows/capabilities", headers=env["hdr"])
+    # 1. Manager is forbidden from capability discovery & NL draft APIs
+    assert client.get("/api/v1/workflows/capabilities", headers=env["hdr"]).status_code == 403
+    assert (
+        client.post(
+            "/api/v1/activities/nl-draft",
+            json={"goal": "Check low stock items"},
+            headers=env["hdr"],
+        ).status_code
+        == 403
+    )
+
+    # 2. Capability discovery endpoint returns enabled capabilities for Administrator
+    r_caps = client.get(
+        f"/api/v1/workflows/capabilities?store_id={env['s1'].id}",
+        headers=env["hdr_admin"],
+    )
     assert r_caps.status_code == 200
     cap_keys = {c["capability_key"] for c in r_caps.json()}
     assert "internal.wms.list_inventory" in cap_keys
@@ -176,19 +210,19 @@ def test_nl_builder_generation_safety_and_error_cases(
         )
     assert exc_unsup.value.code == "UNSUPPORTED_WORKFLOW_GOAL"
 
-    # 5. Provider unavailable -> 503 via API
+    # 5. Provider unavailable -> 503 via API (Administrator)
     with patch("app.api.v1.activities.NLActivityBuilderService._get_llm") as mock_get:
         mock_get.side_effect = NLActivityBuilderError(
             "Provider down", code="LLM_PROVIDER_UNAVAILABLE", status_code=503
         )
         r_503 = client.post(
             "/api/v1/activities/nl-draft",
-            json={"goal": "Check low stock items"},
-            headers=env["hdr"],
+            json={"goal": "Check low stock items", "store_id": str(env["s1"].id)},
+            headers=env["hdr_admin"],
         )
         assert r_503.status_code == 503
 
-    # 6. Cross-store isolation -> 403
+    # 6. Manager cross-store request -> 403
     r_403 = client.post(
         "/api/v1/activities/nl-draft",
         json={"goal": "Check low stock items", "store_id": str(env["s2"].id)},

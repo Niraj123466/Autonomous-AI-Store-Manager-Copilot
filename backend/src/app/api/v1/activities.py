@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.core.deps import AuthenticatedContext, get_current_context, get_db
+from app.core.deps import AuthenticatedContext, get_db, require_admin
 from app.services.nl_activity_builder_service import (
     NLActivityBuilderService,
     NLDraftResponse,
@@ -28,7 +28,7 @@ class NLDraftRequest(BaseModel):
 @router.post("/nl-draft", response_model=NLDraftResponse)
 def generate_nl_activity_draft(
     body: NLDraftRequest,
-    ctx: Annotated[AuthenticatedContext, Depends(get_current_context)],
+    ctx: Annotated[AuthenticatedContext, Depends(require_admin)],
     db: Annotated[Session, Depends(get_db)],
 ) -> NLDraftResponse:
     """Generate a validated workflow DAG draft from a natural-language goal."""

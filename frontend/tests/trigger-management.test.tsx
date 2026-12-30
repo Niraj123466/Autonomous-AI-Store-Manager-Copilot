@@ -107,6 +107,10 @@ describe("TriggerManagementPanel", () => {
     });
 
     await user.type(screen.getByLabelText("Activity Definition ID"), "act-1");
+    expect(screen.getByLabelText("Cron Expression")).toHaveAttribute("id", "trigger-schedule-cron");
+    expect(screen.getByLabelText("Cron Expression")).toHaveAttribute("name", "schedule_cron");
+    expect(screen.getByLabelText("Clock Mode")).toHaveAttribute("id", "trigger-clock-mode");
+    expect(screen.getByLabelText("Clock Mode")).toHaveAttribute("name", "schedule_clock_mode");
     await user.click(screen.getByRole("button", { name: /create trigger/i }));
 
     await waitFor(() => {

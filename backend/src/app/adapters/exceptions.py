@@ -254,6 +254,27 @@ class LLMProviderError(CopilotError):
         super().__init__(code=code, message=message, status_code=status_code, details=details)
 
 
+class LLMStructuredValidationError(LLMProviderError):
+    """Raised when the LLM responds successfully but output fails schema validation."""
+
+    def __init__(
+        self,
+        message: str = "Language model returned output that failed schema validation.",
+        *,
+        code: str = "COPILOT_LLM_INVALID_STRUCTURED_OUTPUT",
+        status_code: int = 422,
+        validation_summary: str | None = None,
+        details: Any = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            code=code,
+            status_code=status_code,
+            details=details,
+        )
+        self.validation_summary = validation_summary
+
+
 class MonitoringError(SimulatedSystemError):
     """Base domain exception for Proactive Monitoring operations."""
 

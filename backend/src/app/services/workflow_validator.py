@@ -12,6 +12,7 @@ from app.services.capability_registry_service import (
     CapabilityNotFoundError,
     CapabilityRegistryError,
     CapabilityRegistryService,
+    is_capability_executable,
 )
 from app.services.workflow_expression import SafeExpressionError, validate_expression
 
@@ -89,6 +90,11 @@ class WorkflowValidator:
         if version is None or version.version_status != "published":
             raise CapabilityRegistryError(
                 f"Capability '{capability_key}' active version is not published."
+            )
+        if not is_capability_executable(definition.capability_source, definition.capability_key):
+            raise CapabilityRegistryError(
+                f"Capability '{capability_key}' is registered but has no implemented "
+                "execution handler."
             )
         return definition.id, version.id, dict(version.input_schema_json or {})
 

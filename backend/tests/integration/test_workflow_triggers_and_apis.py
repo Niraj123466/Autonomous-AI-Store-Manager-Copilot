@@ -128,9 +128,10 @@ def test_workflow_rest_apis_lifecycle_rbac_and_cancel(
     r_unauth = client.get("/api/v1/workflows")
     assert r_unauth.status_code == 401
 
-    # 2. Manager creates draft workflow for Store 1 -> 201
+    # 2. Manager is forbidden from all Activity Builder / workflow endpoints -> 403
     draft_payload = {
         "workflow_key": "wf_api_test",
+        "store_id": str(env["s1"].id),
         "steps_spec_json": [
             {
                 "step_key": "check_inv",
@@ -149,21 +150,30 @@ def test_workflow_rest_apis_lifecycle_rbac_and_cancel(
         "max_parallel_steps": 2,
         "activity_version_id": str(env["act_ver"].id),
     }
-    r_create = client.post("/api/v1/workflows", json=draft_payload, headers=env["hdr_mgr1"])
+    assert client.get("/api/v1/workflows", headers=env["hdr_mgr1"]).status_code == 403
+    assert client.get("/api/v1/workflows/capabilities", headers=env["hdr_mgr1"]).status_code == 403
+    assert (
+        client.post("/api/v1/workflows", json=draft_payload, headers=env["hdr_mgr1"]).status_code
+        == 403
+    )
+    assert client.get("/api/v1/workflows/triggers", headers=env["hdr_mgr1"]).status_code == 403
+
+    # 3. Administrator creates draft workflow for Store 1 -> 201
+    r_create = client.post("/api/v1/workflows", json=draft_payload, headers=env["hdr_admin"])
     assert r_create.status_code == 201
     wf_id = r_create.json()["id"]
     assert r_create.json()["status"] == "draft"
 
-    # 3. Validate & Publish
-    r_val = client.post(f"/api/v1/workflows/{wf_id}/validate", headers=env["hdr_mgr1"])
+    # 4. Validate & Publish (Administrator)
+    r_val = client.post(f"/api/v1/workflows/{wf_id}/validate", headers=env["hdr_admin"])
     assert r_val.status_code == 200
     assert r_val.json()["is_valid"] is True
 
-    r_pub = client.post(f"/api/v1/workflows/{wf_id}/publish", headers=env["hdr_mgr1"])
+    r_pub = client.post(f"/api/v1/workflows/{wf_id}/publish", headers=env["hdr_admin"])
     assert r_pub.status_code == 200
     assert r_pub.json()["status"] == "published"
 
-    # 4. Trigger CRUD & cross-store RBAC
+    # 5. Trigger CRUD & Manager RBAC
     r_trig_bad = client.post(
         "/api/v1/workflows/triggers",
         json={
@@ -183,33 +193,38 @@ def test_workflow_rest_apis_lifecycle_rbac_and_cancel(
             "activity_definition_id": str(env["act"].id),
             "workflow_definition_id": wf_id,
             "trigger_type": "schedule",
+            "store_id": str(env["s1"].id),
             "schedule_cron": "0 6 * * *",
         },
-        headers=env["hdr_mgr1"],
+        headers=env["hdr_admin"],
     )
     assert r_trig.status_code == 201
     trig_id = r_trig.json()["id"]
 
     # Disable & re-enable trigger
     r_dis_trig = client.post(
-        f"/api/v1/workflows/triggers/{trig_id}/disable", headers=env["hdr_mgr1"]
+        f"/api/v1/workflows/triggers/{trig_id}/disable", headers=env["hdr_admin"]
     )
     assert r_dis_trig.status_code == 200
     r_en_trig = client.post(
-        f"/api/v1/workflows/triggers/{trig_id}/enable", headers=env["hdr_mgr1"]
+        f"/api/v1/workflows/triggers/{trig_id}/enable", headers=env["hdr_admin"]
     )
     assert r_en_trig.status_code == 200
 
-    # 5. Manual Run + Idempotency + Detail + Cancel
-    run_req = {"idempotency_key": "manual-req-1", "concurrency_key": "conc-1"}
-    r_run1 = client.post(f"/api/v1/workflows/{wf_id}/run", json=run_req, headers=env["hdr_mgr1"])
+    # 6. Manual Run + Idempotency + Detail + Cancel
+    run_req = {
+        "store_id": str(env["s1"].id),
+        "idempotency_key": "manual-req-1",
+        "concurrency_key": "conc-1",
+    }
+    r_run1 = client.post(f"/api/v1/workflows/{wf_id}/run", json=run_req, headers=env["hdr_admin"])
     assert r_run1.status_code == 201
     assert r_run1.json()["deduplicated"] is False
     exe_id = r_run1.json()["execution"]["id"]
-    assert r_run1.json()["execution"]["triggered_by_user_id"] == str(env["mgr1"].id)
+    assert r_run1.json()["execution"]["triggered_by_user_id"] == str(env["admin"].id)
 
     # Duplicate idempotency_key returns existing execution
-    r_run2 = client.post(f"/api/v1/workflows/{wf_id}/run", json=run_req, headers=env["hdr_mgr1"])
+    r_run2 = client.post(f"/api/v1/workflows/{wf_id}/run", json=run_req, headers=env["hdr_admin"])
     assert r_run2.status_code == 201
     assert r_run2.json()["deduplicated"] is True
     assert r_run2.json()["execution"]["id"] == exe_id
@@ -217,20 +232,24 @@ def test_workflow_rest_apis_lifecycle_rbac_and_cancel(
     # Concurrency conflict with different idempotency_key
     r_conc = client.post(
         f"/api/v1/workflows/{wf_id}/run",
-        json={"idempotency_key": "manual-req-2", "concurrency_key": "conc-1"},
-        headers=env["hdr_mgr1"],
+        json={
+            "store_id": str(env["s1"].id),
+            "idempotency_key": "manual-req-2",
+            "concurrency_key": "conc-1",
+        },
+        headers=env["hdr_admin"],
     )
     assert r_conc.status_code == 409
 
     # Execution detail & step detail
-    r_det = client.get(f"/api/v1/workflows/executions/{exe_id}", headers=env["hdr_mgr1"])
+    r_det = client.get(f"/api/v1/workflows/executions/{exe_id}", headers=env["hdr_admin"])
     assert r_det.status_code == 200
     steps = r_det.json()["steps"]
     assert len(steps) == 2
 
     step_id = steps[0]["id"]
     r_step = client.get(
-        f"/api/v1/workflows/executions/{exe_id}/steps/{step_id}", headers=env["hdr_mgr1"]
+        f"/api/v1/workflows/executions/{exe_id}/steps/{step_id}", headers=env["hdr_admin"]
     )
     assert r_step.status_code == 200
 
@@ -238,13 +257,13 @@ def test_workflow_rest_apis_lifecycle_rbac_and_cancel(
     r_cancel = client.post(
         f"/api/v1/workflows/executions/{exe_id}/cancel",
         json={"reason": "Testing cancel"},
-        headers=env["hdr_mgr1"],
+        headers=env["hdr_admin"],
     )
     assert r_cancel.status_code == 200
     assert r_cancel.json()["status"] == "cancelled"
 
     # Disable workflow
-    r_dis = client.post(f"/api/v1/workflows/{wf_id}/disable", headers=env["hdr_mgr1"])
+    r_dis = client.post(f"/api/v1/workflows/{wf_id}/disable", headers=env["hdr_admin"])
     assert r_dis.status_code == 200
     assert r_dis.json()["status"] == "disabled"
 

@@ -234,4 +234,107 @@ describe("ActivityBuilderPage", () => {
     await user.selectOptions(fallbackSelect, "list_inventory_1");
     expect(fallbackSelect).toHaveValue("list_inventory_1");
   });
+
+  it("clears stale validation banner on key edit, requires revalidation for reopened drafts, and exposes accessible form attributes", async () => {
+    const user = userEvent.setup();
+    const savedDraft = {
+      id: "wf-saved-1",
+      organization_id: DEMO_STORE_1.organization_id,
+      store_id: DEMO_STORE_1.id,
+      workflow_key: "saved_inv_draft",
+      version_number: 1,
+      activity_version_id: null,
+      status: "draft" as const,
+      schema_version: 1,
+      steps_spec_json: [
+        {
+          step_key: "scan_1",
+          step_type: "capability" as const,
+          capability_key: "internal.wms.list_inventory",
+          depends_on: [],
+          input_mapping: { low_stock_only: true },
+        },
+      ],
+      retry_policy_json: {},
+      max_parallel_steps: 4,
+      spec_hash: "hash-1",
+      created_by_user_id: null,
+      published_by_user_id: null,
+      published_at: null,
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    };
+
+    vi.spyOn(workflowsApi, "listWorkflowCapabilities").mockResolvedValue([
+      {
+        definition_id: "cap-1",
+        version_id: "ver-1",
+        capability_key: "internal.wms.list_inventory",
+        name: "List Store Inventory",
+        description: "Check inventory levels",
+        is_untrusted_description: false,
+        capability_source: "internal",
+        department: "inventory",
+        category: "stock",
+        rw_classification: "read_only",
+        risk_level: "low",
+        autonomy_eligibility: "auto_eligible",
+        scope_support: "store_required",
+        idempotency_mode: "native_idempotent",
+        verification_mode: "none",
+        input_schema_json: { type: "object", properties: { low_stock_only: { type: "boolean" } } },
+        output_schema_json: null,
+        health_status: "healthy",
+        spec_hash: "abc",
+      },
+    ]);
+    vi.spyOn(workflowsApi, "listWorkflows").mockResolvedValue([savedDraft]);
+    vi.spyOn(workflowsApi, "validateWorkflow").mockResolvedValue({
+      is_valid: true,
+      topological_order: ["scan_1"],
+      max_depth: 1,
+      errors: [],
+      warnings: [],
+      resolved_capabilities: {},
+    });
+
+    renderBuilder();
+
+    const loadSelect = await screen.findByLabelText("Load existing workflow");
+    await waitFor(() => {
+      expect(screen.getByRole("option", { name: /saved_inv_draft v1 \(draft\)/i })).toBeInTheDocument();
+    });
+
+    // Accessibility attributes on core builder controls
+    expect(loadSelect).toHaveAttribute("id", "load-existing-workflow-select");
+    expect(loadSelect).toHaveAttribute("name", "existing_workflow_id");
+    expect(screen.getByLabelText("Describe workflow goal")).toHaveAttribute("name", "nl_goal");
+    expect(screen.getByLabelText("Filter capabilities")).toHaveAttribute("name", "capability_search");
+    const keyInput = screen.getByLabelText("Key:");
+    expect(keyInput).toHaveAttribute("id", "wf-key-input");
+    expect(keyInput).toHaveAttribute("name", "workflow_key");
+
+    // Reopen saved draft -> explicitly requires revalidation before publishing
+    await user.selectOptions(loadSelect, "wf-saved-1");
+    expect(
+      await screen.findByText(/Loaded saved draft\. Run validation before publishing\./i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /validate/i })).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: /publish/i })).toBeDisabled();
+    expect(screen.getByLabelText("low_stock_only")).toHaveAttribute("name", "input_low_stock_only");
+
+    // Validate -> enables Publish and shows banner
+    await user.click(screen.getByRole("button", { name: /validate/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Workflow passed validation\./i)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: /publish/i })).not.toBeDisabled();
+    });
+
+    // Editing workflow Key clears stale validation banner & readout and disables Validate/Publish
+    await user.type(keyInput, "_edited");
+    expect(screen.queryByText(/Workflow passed validation\./i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Validation: Valid/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /validate/i })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /publish/i })).toBeDisabled();
+  });
 });

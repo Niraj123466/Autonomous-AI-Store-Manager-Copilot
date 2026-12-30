@@ -5,7 +5,9 @@ from datetime import date, timedelta
 from typing import Any
 
 from app.schemas.analytics_plan import (
+    AnalyticsCalculatedMetric,
     AnalyticsFilter,
+    AnalyticsHavingFilter,
     AnalyticsMetric,
     AnalyticsOrderBy,
     AnalyticsQueryPlan,
@@ -46,7 +48,9 @@ class ValidatedAnalyticsQuery:
     dimensions: tuple[str, ...]
     date_grain: DateGrain | None
     metrics: tuple[AnalyticsMetric, ...]
+    calculated_metrics: tuple[AnalyticsCalculatedMetric, ...]
     filters: tuple[AnalyticsFilter, ...]
+    having: tuple[AnalyticsHavingFilter, ...]
     date_range: ResolvedDateRange | None
     comparison_range: ResolvedDateRange | None
     order_by: tuple[AnalyticsOrderBy, ...]
@@ -73,12 +77,23 @@ def resolve_relative_period(period: RelativePeriod, *, sim_today: date) -> tuple
     if period == "yesterday":
         y = sim_today - timedelta(days=1)
         return y, y
+    if period == "this_week":
+        week_start = sim_today - timedelta(days=sim_today.weekday())
+        return week_start, sim_today
+    if period == "last_week":
+        this_monday = sim_today - timedelta(days=sim_today.weekday())
+        prev_end = this_monday - timedelta(days=1)
+        return prev_end - timedelta(days=6), prev_end
     if period == "last_7_days":
         return sim_today - timedelta(days=6), sim_today
     if period == "last_14_days":
         return sim_today - timedelta(days=13), sim_today
     if period == "last_30_days":
         return sim_today - timedelta(days=29), sim_today
+    if period == "last_60_days":
+        return sim_today - timedelta(days=59), sim_today
+    if period == "last_90_days":
+        return sim_today - timedelta(days=89), sim_today
     if period == "this_month":
         return sim_today.replace(day=1), sim_today
     if period == "last_month":
@@ -87,6 +102,16 @@ def resolve_relative_period(period: RelativePeriod, *, sim_today: date) -> tuple
     if period == "this_quarter":
         q_month = ((sim_today.month - 1) // 3) * 3 + 1
         return date(sim_today.year, q_month, 1), sim_today
+    if period == "last_quarter":
+        cur_q_month = ((sim_today.month - 1) // 3) * 3 + 1
+        end_prev_q = date(sim_today.year, cur_q_month, 1) - timedelta(days=1)
+        prev_q_month = ((end_prev_q.month - 1) // 3) * 3 + 1
+        return date(end_prev_q.year, prev_q_month, 1), end_prev_q
+    if period == "this_year":
+        return date(sim_today.year, 1, 1), sim_today
+    if period == "last_year":
+        prev_year = sim_today.year - 1
+        return date(prev_year, 1, 1), date(prev_year, 12, 31)
     raise AnalyticsPlanValidationError(f"Unsupported relative period '{period}'.")
 
 
@@ -108,6 +133,11 @@ def _check_scalar_type(value: Any, data_type: FieldDataType, *, field_name: str)
                 f"Filter on timestamp field '{field_name}' requires an ISO date string."
             )
         _parse_iso_date(value[:10], field_name=field_name)
+    elif data_type == "boolean":
+        if not isinstance(value, bool):
+            raise AnalyticsPlanValidationError(
+                f"Filter on boolean field '{field_name}' requires a boolean."
+            )
     elif data_type in ("string", "uuid") and not isinstance(value, str):
         raise AnalyticsPlanValidationError(
             f"Filter on text field '{field_name}' requires a string."
@@ -179,10 +209,10 @@ def _validate_filter(spec: DatasetSpec, flt: AnalyticsFilter) -> None:
             raise AnalyticsPlanValidationError("Start date must not exceed end date.")
         return
 
-    if op == "ilike_prefix":
+    if op in ("ilike_prefix", "ilike_contains"):
         if dtype != "string" or not isinstance(val, str) or len(val) > MAX_ILIKE_PREFIX_LEN:
             raise AnalyticsPlanValidationError(
-                f"Operator 'ilike_prefix' requires a string (max {MAX_ILIKE_PREFIX_LEN} chars)."
+                f"Operator '{op}' requires a string (max {MAX_ILIKE_PREFIX_LEN} chars)."
             )
         return
 
@@ -267,6 +297,38 @@ def validate_analytics_query_plan(
         ):
             raise AnalyticsPlanValidationError(
                 f"Aggregation '{metric.agg}' requires a numeric or date field ('{metric.field}')."
+            )
+
+    # Validate server-catalog-defined calculated metrics
+    for calc in plan.calculated_metrics:
+        if spec.aggregation_only:
+            raise AnalyticsPlanValidationError(
+                f"Calculated metrics are not permitted on count-only dataset '{spec.key}'."
+            )
+        if calc.alias in SQL_RESERVED_ALIASES:
+            raise AnalyticsPlanValidationError(f"Metric alias '{calc.alias}' is reserved.")
+        if calc.alias in seen_aliases or calc.alias in seen_dims:
+            raise AnalyticsPlanValidationError(f"Conflicting metric alias '{calc.alias}'.")
+        if calc.key not in spec.calculated_metrics:
+            raise AnalyticsPlanValidationError(
+                f"Calculated metric '{calc.key}' is not available on dataset '{spec.key}'."
+            )
+        seen_aliases.add(calc.alias)
+
+    # Validate post-aggregation HAVING thresholds (forbidden on aggregation_only datasets
+    # to prevent threshold-probing / differencing of suppressed small groups).
+    if plan.having and spec.aggregation_only:
+        raise AnalyticsPlanValidationError(
+            f"Custom HAVING filters are forbidden on count-only dataset '{spec.key}'."
+        )
+    for hv in plan.having:
+        if hv.metric not in seen_aliases:
+            raise AnalyticsPlanValidationError(
+                f"HAVING metric '{hv.metric}' must match a declared metric alias."
+            )
+        if not _is_strict_numeric(hv.value):
+            raise AnalyticsPlanValidationError(
+                f"HAVING threshold for '{hv.metric}' requires a numeric value."
             )
 
     # Enforce strong aggregation-only invariants
@@ -382,7 +444,9 @@ def validate_analytics_query_plan(
         dimensions=tuple(plan.dimensions),
         date_grain=plan.date_grain,
         metrics=tuple(plan.metrics),
+        calculated_metrics=tuple(plan.calculated_metrics),
         filters=tuple(plan.filters),
+        having=tuple(plan.having),
         date_range=resolved_range,
         comparison_range=comp_range,
         order_by=tuple(plan.order_by),

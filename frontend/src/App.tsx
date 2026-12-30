@@ -5,6 +5,7 @@ import { AppShell } from "./components/layout/AppShell";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { StoreProvider } from "./context/StoreContext";
 import { ToastProvider } from "./context/ToastContext";
+import { ActivityBuilderPage } from "./pages/ActivityBuilderPage";
 import { ApprovalsPage } from "./pages/ApprovalsPage";
 import { AuditLogsPage } from "./pages/AuditLogsPage";
 import { CopilotPage } from "./pages/CopilotPage";
@@ -85,6 +86,14 @@ export function AppRoutes() {
         element={
           <ProtectedRoute>
             <MonitoringPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/activity-builder"
+        element={
+          <ProtectedRoute adminOnly>
+            <ActivityBuilderPage />
           </ProtectedRoute>
         }
       />
